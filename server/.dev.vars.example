@@ -1,0 +1,9 @@
+# ローカル開発用。`cp .dev.vars.example .dev.vars` で使う (.dev.vars はコミットしない)。
+# DEV_AUTH=1 のとき POST /auth/dev (名前だけの開発ログイン) を許可する。本番では絶対に設定しない。
+DEV_AUTH=1
+JWT_SECRET=local-dev-secret-change-me
+# エミュレータ2台は互いに直接届かない (どちらも 10.0.2.15) ため、
+# ホスト上の coturn を TURN として返す。scripts/run-local.sh が coturn も起動する。
+LOCAL_TURN_URLS=turn:10.0.2.2:3478?transport=udp,turn:10.0.2.2:3478?transport=tcp
+LOCAL_TURN_USERNAME=mimamori
+LOCAL_TURN_CREDENTIAL=mimamori-local

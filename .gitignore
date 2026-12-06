@@ -1,0 +1,15 @@
+# サーバー
+server/node_modules/
+server/.wrangler/
+server/.dev.vars
+
+# Android
+android/local.properties
+android/**/build/
+android/.gradle/
+android/**/google-services.json
+*.apk
+
+# ローカル検証
+turn_server_cert.pem
+turn_server_pkey.pem

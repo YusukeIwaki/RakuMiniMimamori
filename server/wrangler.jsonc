@@ -1,0 +1,28 @@
+{
+  // 本番: `npx wrangler d1 create mimamori` の database_id に差し替えて deploy する。
+  // ローカル: `wrangler dev --local` では D1 / Durable Object ともに
+  // .wrangler/state 配下の SQLite で動くため、id はプレースホルダでよい。
+  "name": "mimamori",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [{ "name": "FAMILY_HUB", "class_name": "FamilyHub" }]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["FamilyHub"] }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "mimamori",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "vars": {
+    // ローカル TURN (coturn) を使うときだけ .dev.vars で上書きする。
+    // 本番は CF_TURN_KEY_ID / CF_TURN_API_TOKEN (secret) を優先する。
+    "LOCAL_TURN_URLS": "",
+    "LOCAL_TURN_USERNAME": "mimamori",
+    "LOCAL_TURN_CREDENTIAL": "mimamori-local"
+  }
+}

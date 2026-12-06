@@ -1,0 +1,19 @@
+{
+  "name": "mimamori-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local --ip 0.0.0.0 --port 8787",
+    "dev:remote": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "tsc --noEmit",
+    "d1:local": "wrangler d1 execute mimamori --local --file=schema/d1.sql",
+    "d1:remote": "wrangler d1 execute mimamori --remote --file=schema/d1.sql"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.40.0"
+  }
+}
