@@ -83,6 +83,8 @@ export class FamilyHub extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS key_list (version INTEGER PRIMARY KEY, body TEXT NOT NULL, signatures TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS push_tokens (member_id TEXT NOT NULL, platform TEXT NOT NULL, token TEXT NOT NULL,
         PRIMARY KEY (member_id, token));
+      CREATE TABLE IF NOT EXISTS guardian_push_tokens (
+        installation_id TEXT PRIMARY KEY, member_id TEXT NOT NULL, platform TEXT NOT NULL, token TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS device_state (device_id TEXT PRIMARY KEY, battery INTEGER, power_save INTEGER,
         mode TEXT, last_seen INTEGER, silent_notified_at INTEGER);
       CREATE TABLE IF NOT EXISTS device_ringer_state (device_id TEXT PRIMARY KEY, ringer_mode TEXT NOT NULL,
@@ -90,6 +92,10 @@ export class FamilyHub extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS device_config (device_id TEXT PRIMARY KEY, sealed_config TEXT NOT NULL, version INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, caller TEXT NOT NULL, callee TEXT NOT NULL,
         state TEXT NOT NULL, created_at INTEGER NOT NULL, answered_at INTEGER, ended_at INTEGER, sealed_offer TEXT);
+      CREATE TABLE IF NOT EXISTS call_routing (
+        call_id TEXT PRIMARY KEY, caller_installation TEXT, callee_installation TEXT, parallel INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS call_dismissals (
+        call_id TEXT NOT NULL, installation_id TEXT NOT NULL, PRIMARY KEY(call_id,installation_id));
       CREATE TABLE IF NOT EXISTS locations (id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL,
         kind TEXT NOT NULL, measured_at INTEGER NOT NULL, sealed_by_parent TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS locations_measured_at ON locations(measured_at);
@@ -175,6 +181,25 @@ export class FamilyHub extends DurableObject<Env> {
 
   async getKeyList() {
     return this.latestKeyList();
+  }
+
+  async guardianFamilyRoster(parentId: string) {
+    const members = this.rosterMembers();
+    const managed = new Set(this.sql.exec<{ device_id: string }>(
+      "SELECT device_id FROM guardian_access WHERE parent_id=?", parentId,
+    ).toArray().map(({ device_id }) => device_id));
+    const visible = members.filter((member) => member.kind !== "device" || managed.has(member.id));
+    const latest = this.latestKeyList();
+    // The signature covers the full body, so an out-of-scope row cannot be stripped from it.
+    const visibleIds = new Set(visible.map(({ id }) => id));
+    const keyListRestricted = visible.length !== members.length ||
+      rosterIds(latest?.body).some((id) => !visibleIds.has(id));
+    return {
+      members: visible,
+      keyList: keyListRestricted ? null : latest,
+      keyListVersion: latest?.version ?? 0,
+      keyListRestricted,
+    };
   }
 
   private latestKeyList() {
@@ -334,6 +359,7 @@ export class FamilyHub extends DurableObject<Env> {
   private removeMember(id: string) {
     this.sql.exec("DELETE FROM members WHERE id=?", id);
     this.sql.exec("DELETE FROM push_tokens WHERE member_id=?", id);
+    this.sql.exec("DELETE FROM guardian_push_tokens WHERE member_id=?", id);
     this.sql.exec("DELETE FROM guardian_key_rotations WHERE parent_id=?", id);
     this.sql.exec("DELETE FROM profile_avatars WHERE profile_id=?", id);
   }
@@ -634,6 +660,7 @@ export class FamilyHub extends DurableObject<Env> {
         this.sql.exec("UPDATE members SET sign_pub=?, enc_pub=? WHERE id=?", claimant.signPub, claimant.encPub, claimant.id);
         this.sql.exec("INSERT OR IGNORE INTO guardian_key_rotations VALUES (?)", claimant.id);
         this.sql.exec("DELETE FROM push_tokens WHERE member_id=?", claimant.id);
+        this.sql.exec("DELETE FROM guardian_push_tokens WHERE member_id=?", claimant.id);
         for (const child of members.filter((member) => member.kind === "device" && this.mayManage(claimant.id, member.id))) {
           this.removeLocationAndConfigCopies(child.id, claimant.id);
         }
@@ -689,12 +716,52 @@ export class FamilyHub extends DurableObject<Env> {
     return { ok: true, keyList: row.approved_json ? JSON.parse(row.approved_json) as object : null };
   }
 
-  async registerPushToken(memberId: string, platform: string, token: string) {
+  async registerPushToken(memberId: string, platform: string, token: string, installationId?: string) {
+    if (installationId) {
+      if (!await this.activeInstallation(memberId, installationId)) return { ok: false };
+      this.sql.exec("DELETE FROM push_tokens WHERE member_id=? AND token=?", memberId, token);
+      this.sql.exec("DELETE FROM guardian_push_tokens WHERE token=? AND installation_id!=?", token, installationId);
+      this.sql.exec(
+        "INSERT INTO guardian_push_tokens VALUES (?,?,?,?) ON CONFLICT(installation_id) DO UPDATE " +
+        "SET member_id=excluded.member_id,platform=excluded.platform,token=excluded.token",
+        installationId, memberId, platform, token,
+      );
+      return { ok: true };
+    }
     this.sql.exec(
       "INSERT INTO push_tokens (member_id, platform, token) VALUES (?, ?, ?) ON CONFLICT(member_id, token) DO UPDATE SET platform=excluded.platform",
       memberId, platform, token,
     );
     return { ok: true };
+  }
+
+  async unlinkInstallation(memberId: string, installationId: string) {
+    const tokens = this.sql.exec<{ platform: string; token: string }>(
+      "SELECT platform,token FROM guardian_push_tokens WHERE member_id=? AND installation_id=?",
+      memberId, installationId,
+    ).toArray();
+    this.sql.exec("DELETE FROM guardian_push_tokens WHERE member_id=? AND installation_id=?", memberId, installationId);
+    const calls = this.sql.exec<{ id: string }>(
+      "SELECT c.id FROM calls c JOIN call_routing r ON r.call_id=c.id " +
+      "WHERE (c.caller=? AND r.caller_installation=?) OR (c.callee=? AND r.callee_installation=?)",
+      memberId, installationId, memberId, installationId,
+    ).toArray();
+    for (const { id } of calls) await this.endCall(memberId, id, false, installationId, { unlinked: true });
+    this.sql.exec("DELETE FROM call_routing WHERE caller_installation=? OR callee_installation=?", installationId, installationId);
+    this.sql.exec("DELETE FROM call_dismissals WHERE installation_id=?", installationId);
+    for (const ws of this.ctx.getWebSockets(installationId)) {
+      if (this.ctx.getTags(ws)[0] !== memberId) continue;
+      try {
+        ws.send(JSON.stringify({ type: "guardian.device_unlinked" }));
+        ws.close(1008, "device unlinked");
+      } catch { /* already disconnected */ }
+    }
+    this.ctx.waitUntil(sendPush(this.env, tokens, { type: "guardian_device_unlinked" }));
+  }
+
+  private async activeInstallation(memberId: string, installationId: string) {
+    return !!await this.env.DB.prepare("SELECT 1 FROM guardian_installations WHERE id=? AND parent_id=? AND active=1")
+      .bind(installationId, memberId).first();
   }
 
   private isMember(id: string): boolean {
@@ -703,7 +770,8 @@ export class FamilyHub extends DurableObject<Env> {
 
   private pushTokensOf(memberId: string): PushTarget[] {
     return [...this.sql.exec<{ platform: string; token: string }>(
-      "SELECT platform, token FROM push_tokens WHERE member_id = ?", memberId,
+      "SELECT platform,token FROM push_tokens WHERE member_id=? UNION " +
+      "SELECT platform,token FROM guardian_push_tokens WHERE member_id=?", memberId, memberId,
     )];
   }
 
@@ -712,31 +780,38 @@ export class FamilyHub extends DurableObject<Env> {
   }
 
   /** WS でつながっているメンバーへ送る。ローカル開発ではこれが FCM の代わりの起床経路になる。 */
-  private sendToMember(memberId: string, msg: unknown) {
+  private sendToMember(memberId: string, msg: unknown, only?: string | null, except?: string | null) {
     const text = JSON.stringify(msg);
     for (const ws of this.ctx.getWebSockets(memberId)) {
+      const installation = this.ctx.getTags(ws)[1];
+      if ((only && installation !== only) || (except && installation === except)) continue;
       try { ws.send(text); } catch { /* 切断済みは無視 */ }
     }
   }
 
-  private async wake(memberId: string, msg: Record<string, unknown>, pushData: Record<string, string>) {
-    this.sendToMember(memberId, msg);
+  private async wake(memberId: string, msg: Record<string, unknown>, pushData: Record<string, string>, only?: string | null) {
+    this.sendToMember(memberId, msg, only);
     await sendPush(this.env, this.pushTokensOf(memberId), pushData);
   }
 
   // ---------- calls ----------
 
-  async startCall(from: string, body: { to: string; sealedOffer: string }) {
+  async startCall(from: string, body: { to: string; sealedOffer: string }, installationId?: string) {
     if (!this.mayManage(from, body.to) && !this.mayManage(body.to, from)) throw new Error("forbidden");
+    const targets = await this.env.DB.prepare("SELECT id FROM guardian_installations WHERE parent_id=? AND active=1")
+      .bind(body.to).all<{ id: string }>();
+    const only = targets.results.length === 1 ? targets.results[0].id : null;
+    const parallel = targets.results.length > 1;
     const callId = crypto.randomUUID();
     const now = Date.now();
     this.sql.exec(
       "INSERT INTO calls (id, caller, callee, state, created_at, sealed_offer) VALUES (?, ?, ?, 'ringing', ?, ?)",
       callId, from, body.to, now, body.sealedOffer,
     );
+    this.sql.exec("INSERT INTO call_routing VALUES (?,?,?,?)", callId, installationId ?? null, only, parallel ? 1 : 0);
     await this.wake(body.to,
-      { type: "call.offer", callId, from, sealed: body.sealedOffer },
-      { type: "incoming_call", callId, callerId: from });
+      { type: "call.offer", callId, from, sealed: body.sealedOffer, parallel },
+      { type: "incoming_call", callId, callerId: from }, only);
     await this.scheduleNextAlarm();
     return { callId };
   }
@@ -745,22 +820,66 @@ export class FamilyHub extends DurableObject<Env> {
     return [...this.sql.exec<CallRow>("SELECT * FROM calls WHERE id = ?", id)][0] ?? null;
   }
 
-  async callState(member: string, id: string) {
+  private callRouting(id: string) {
+    return this.sql.exec<{ caller_installation: string | null; callee_installation: string | null; parallel: number }>(
+      "SELECT caller_installation,callee_installation,parallel FROM call_routing WHERE call_id=?", id,
+    ).toArray()[0];
+  }
+
+  private dismissed(id: string, installationId?: string): boolean {
+    return !!installationId && this.sql.exec(
+      "SELECT 1 FROM call_dismissals WHERE call_id=? AND installation_id=?", id, installationId,
+    ).toArray().length > 0;
+  }
+
+  private callBelongsTo(call: CallRow, member: string, installationId?: string): boolean {
+    const routing = this.callRouting(call.id);
+    const expected = member === call.caller ? routing?.caller_installation : routing?.callee_installation;
+    return (!expected || installationId === expected) && !this.dismissed(call.id, installationId);
+  }
+
+  async callState(member: string, id: string, installationId?: string) {
     const call = this.getCall(id);
     if (!call || (call.caller !== member && call.callee !== member)) return null;
+    if (!this.callBelongsTo(call, member, installationId)) return { state: "ended" };
     const expired = call.state === "ringing" && Date.now() >= call.created_at + RING_TIMEOUT_MS;
     return { state: expired ? "ended" : call.state };
   }
 
-  async endCall(member: string, id: string, reject: boolean) {
+  async endCall(member: string, id: string, reject: boolean, installationId?: string,
+    options: { unlinked?: boolean; busy?: boolean } = {}) {
     const call = this.getCall(id);
     if (!call || (call.caller !== member && call.callee !== member)) return false;
+    if (!this.callBelongsTo(call, member, installationId)) return true;
     if (call.state !== "ringing" && call.state !== "accepted") return true;
+    const declined = reject && member === call.callee;
+    if (declined && call.state === "accepted") return true;
+    const routing = this.callRouting(id);
+    if (!options.unlinked && call.state === "ringing" && routing?.parallel && member === call.callee && installationId &&
+        (!declined || options.busy)) {
+      this.sql.exec("INSERT OR IGNORE INTO call_dismissals VALUES (?,?)", id, installationId);
+      return true;
+    }
     this.sql.exec("UPDATE calls SET state = 'ended', ended_at = ?, sealed_offer = NULL WHERE id = ?", Date.now(), id);
     const to = member === call.caller ? call.callee : call.caller;
-    this.sendToMember(to, { type: reject && member === call.callee ? "call.reject" : "call.end", callId: id, from: member });
+    this.sendToMember(to, { type: declined ? "call.reject" : "call.end", callId: id, from: member });
+    if (declined && routing?.parallel && installationId) {
+      this.notifyOtherInstallations(call.callee, installationId, id, "call.end");
+    } else if (member === call.caller && routing?.parallel) {
+      this.ctx.waitUntil(sendPush(this.env, this.pushTokensOf(to), { type: "call_state_changed", callId: id }));
+    }
     await this.scheduleNextAlarm();
     return true;
+  }
+
+  private notifyOtherInstallations(memberId: string, installationId: string, callId: string,
+    type: "call.answered_elsewhere" | "call.end") {
+    this.sendToMember(memberId, { type, callId }, null, installationId);
+    const others = this.sql.exec<{ platform: string; token: string }>(
+      "SELECT platform,token FROM guardian_push_tokens WHERE member_id=? AND installation_id!=?",
+      memberId, installationId,
+    ).toArray();
+    this.ctx.waitUntil(sendPush(this.env, others, { type: "call_state_changed", callId }));
   }
 
   private ringingCallsFor(memberId: string): CallRow[] {
@@ -1022,12 +1141,18 @@ export class FamilyHub extends DurableObject<Env> {
   async fetch(req: Request): Promise<Response> {
     const member = req.headers.get("x-member-id");
     if (!member || !this.isMember(member)) return new Response("forbidden", { status: 403 });
+    const installationId = req.headers.get("x-guardian-installation") ?? undefined;
+    if (installationId && !await this.activeInstallation(member, installationId)) {
+      return new Response("forbidden", { status: 403 });
+    }
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    this.ctx.acceptWebSocket(server, [member]); // Hibernation API。タグ = メンバーID
+    this.ctx.acceptWebSocket(server, installationId ? [member, installationId] : [member]);
     for (const c of this.ringingCallsFor(member)) {
-      server.send(JSON.stringify({ type: "call.offer", callId: c.id, from: c.caller, sealed: c.sealed_offer }));
+      if (!this.callBelongsTo(c, member, installationId)) continue;
+      server.send(JSON.stringify({ type: "call.offer", callId: c.id, from: c.caller,
+        sealed: c.sealed_offer, parallel: !!this.callRouting(c.id)?.parallel }));
     }
     // 接続直後に未処理の仕事を知らせる (FCM を取りこぼした場合の保険にもなる)
     if (await this.pendingGuardianInvite(member)) server.send(JSON.stringify({ type: "guardian.invite" }));
@@ -1040,9 +1165,9 @@ export class FamilyHub extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
-    const from = this.ctx.getTags(ws)[0];
+    const [from, installationId] = this.ctx.getTags(ws);
     if (!from || !this.isMember(from) || typeof raw !== "string") return;
-    let msg: { type?: string; callId?: string; sessionId?: string; sealed?: string };
+    let msg: { type?: string; callId?: string; sessionId?: string; sealed?: string; busy?: boolean };
     try { msg = JSON.parse(raw); } catch { return; }
     if (!msg || typeof msg !== "object") return;
 
@@ -1057,22 +1182,31 @@ export class FamilyHub extends DurableObject<Env> {
     if (!msg.callId) return;
     const call = this.getCall(msg.callId);
     if (!call || ![call.caller, call.callee].includes(from)) return;
+    if (!this.callBelongsTo(call, from, installationId)) return;
     if (msg.type === "call.end" || msg.type === "call.reject") {
-      await this.endCall(from, call.id, msg.type === "call.reject");
+      await this.endCall(from, call.id, msg.type === "call.reject", installationId, { busy: msg.busy === true });
       return;
     }
     if (call.state !== "ringing" && call.state !== "accepted") return;
     if (call.state === "ringing" && Date.now() >= call.created_at + RING_TIMEOUT_MS) return;
+    const routing = this.callRouting(call.id);
+    if (routing?.parallel && from === call.callee && call.state === "ringing" && msg.type !== "call.answer") return;
     if (msg.type === "call.preview-answer") {
       const caller = this.rosterMembers().find((member) => member.id === call.caller);
       if (from !== call.callee || call.state !== "ringing" || caller?.kind !== "device") return;
     }
     if (msg.type === "call.answer") {
       if (from !== call.callee || call.state !== "ringing") return;
+      if (routing?.parallel && !installationId) return;
       this.sql.exec("UPDATE calls SET state = 'accepted', answered_at = ?, sealed_offer = NULL WHERE id = ? AND state = 'ringing'", Date.now(), call.id);
+      if (routing?.parallel && installationId) {
+        this.sql.exec("UPDATE call_routing SET callee_installation=? WHERE call_id=?", installationId, call.id);
+        this.notifyOtherInstallations(call.callee, installationId, call.id, "call.answered_elsewhere");
+      }
     }
     const to = from === call.caller ? call.callee : call.caller;
-    this.sendToMember(to, { ...msg, from });
+    const only = to === call.caller ? routing?.caller_installation : routing?.callee_installation;
+    this.sendToMember(to, { ...msg, from }, only);
     await this.scheduleNextAlarm();
   }
 

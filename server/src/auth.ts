@@ -18,10 +18,11 @@ async function hmacKey(secret: string): Promise<CryptoKey> {
 }
 
 /** 親向けの自前 JWT (HS256)。設計書 3章「自前のトークンを発行」。 */
-export async function issueParentJwt(env: Env, parentId: string, sub: string, pubs: { signPub: string; encPub: string }): Promise<string> {
+export async function issueParentJwt(env: Env, parentId: string, sub: string, pubs: { signPub: string; encPub: string },
+  installationId?: string): Promise<string> {
   const header = b64url(enc.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
   const payload = b64url(
-    enc.encode(JSON.stringify({ pid: parentId, sub, ...pubs, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30 })),
+    enc.encode(JSON.stringify({ pid: parentId, sub, ...pubs, installationId, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30 })),
   );
   const sig = await crypto.subtle.sign("HMAC", await hmacKey(requireSecret(env)), enc.encode(`${header}.${payload}`));
   return `${header}.${payload}.${b64url(sig)}`;
@@ -33,7 +34,9 @@ function requireSecret(env: Env): string {
   throw new Error("JWT_SECRET is not configured");
 }
 
-async function verifyParentJwt(env: Env, token: string): Promise<{ pid: string; sub: string; signPub?: string; encPub?: string } | null> {
+async function verifyParentJwt(env: Env, token: string): Promise<{
+  pid: string; sub: string; signPub?: string; encPub?: string; installationId?: string; expired: boolean;
+} | null> {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const ok = await crypto.subtle.verify(
@@ -50,9 +53,11 @@ async function verifyParentJwt(env: Env, token: string): Promise<{ pid: string; 
       exp?: number;
       signPub?: string;
       encPub?: string;
+      installationId?: string;
     };
-    if (!payload.pid || !payload.sub || !payload.exp || payload.exp * 1000 < Date.now()) return null;
-    return { pid: payload.pid, sub: payload.sub, signPub: payload.signPub, encPub: payload.encPub };
+    if (!payload.pid || !payload.sub || !Number.isSafeInteger(payload.exp) || !payload.exp) return null;
+    return { pid: payload.pid, sub: payload.sub, signPub: payload.signPub, encPub: payload.encPub,
+      installationId: payload.installationId, expired: payload.exp * 1000 < Date.now() };
   } catch {
     return null;
   }
@@ -73,7 +78,7 @@ export async function verifyGoogleIdToken(env: Env, idToken: string): Promise<{ 
 }
 
 /** Authorization ヘッダから親 (JWT) / 端末 (端末トークン) を判定する。 */
-export async function authenticate(req: Request, env: Env): Promise<Who | null> {
+export async function authenticate(req: Request, env: Env, checkExpiredSession = false): Promise<Who | null> {
   const header = req.headers.get("Authorization") ?? "";
   // WebSocket はブラウザ/OkHttp 都合でクエリでも受けられるようにする (ローカル検証用にも使う)
   const queryToken = new URL(req.url).searchParams.get("token");
@@ -82,13 +87,33 @@ export async function authenticate(req: Request, env: Env): Promise<Who | null> 
 
   if (token.split(".").length === 3) {
     const claims = await verifyParentJwt(env, token);
-    if (!claims) return null;
+    if (!claims || (claims.expired && !checkExpiredSession)) return null;
     const row = await env.DB.prepare(
       "SELECT i.family_id FROM parents p LEFT JOIN parent_index i ON i.parent_id=p.parent_id WHERE p.parent_id=? AND p.oidc_sub=? LIMIT 1",
     ).bind(claims.pid, claims.sub).first<{ family_id: string | null }>();
     if (!row) return null;
+    let installationActive: boolean | undefined;
+    if (claims.installationId) {
+      const installation = await env.DB.prepare(
+        "SELECT active FROM guardian_installations WHERE id=? AND parent_id=? AND sign_pub=? AND enc_pub=?",
+      ).bind(claims.installationId, claims.pid, claims.signPub, claims.encPub).first<{ active: number }>();
+      if (installation) {
+        installationActive = installation.active === 1;
+      } else {
+        const receipt = await env.DB.prepare(
+          "SELECT 1 FROM guardian_link_receipts r JOIN guardian_installations i ON i.id=r.id " +
+          "WHERE r.id=? AND r.parent_id=? AND r.sign_pub=? AND r.enc_pub=? AND r.expires_at>? AND i.active=1",
+        ).bind(claims.installationId, claims.pid, claims.signPub, claims.encPub, Date.now()).first();
+        if (!receipt) return null;
+        installationActive = false;
+      }
+    } else {
+      const migrated = await env.DB.prepare("SELECT 1 FROM guardian_device_accounts WHERE parent_id=?").bind(claims.pid).first();
+      if (migrated) return null;
+    }
     return { kind: "parent", id: claims.pid, sub: claims.sub, familyId: row.family_id,
-      signPub: claims.signPub, encPub: claims.encPub };
+      signPub: claims.signPub, encPub: claims.encPub, installationId: claims.installationId, installationActive,
+      sessionExpired: claims.expired };
   }
 
   const hash = await sha256Hex(token);

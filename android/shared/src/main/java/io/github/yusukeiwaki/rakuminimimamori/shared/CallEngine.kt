@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -82,12 +83,13 @@ class CallEngine(
                 val callId = msg.optString("callId")
                 callMutex.withLock {
                     when (val type = msg.optString("type")) {
-                        "call.offer" -> handleOffer(msg.optString("from"), callId, msg.optString("sealed"))
+                        "call.offer" -> handleOffer(msg.optString("from"), callId, msg.optString("sealed"), msg.optBoolean("parallel"))
                         "call.answer" -> handleSealedSdp(KIND_ANSWER, callId, msg.optString("sealed"))
                         "call.preview-answer" -> handleSealedSdp(KIND_PREVIEW, callId, msg.optString("sealed"))
                         "call.ice" -> handleSealedIce(callId, msg.optString("sealed"))
                         "call.end", "call.reject" -> endMatchingCall(callId, if (type == "call.reject") "rejected" else "remote-ended")
                         "call.missed" -> endMatchingCall(callId, "missed")
+                        "call.answered_elsewhere" -> endMatchingCall(callId, "answered-elsewhere")
                     }
                 }
             }
@@ -265,7 +267,7 @@ class CallEngine(
         return true
     }
 
-    private suspend fun handleOffer(fromId: String, callId: String, sealed: String) {
+    private suspend fun handleOffer(fromId: String, callId: String, sealed: String, parallel: Boolean) {
         if (callId.isBlank() || currentCallId == callId) return
         try {
             if (trusted.get(fromId) == null) {
@@ -275,7 +277,7 @@ class CallEngine(
             val opened = SealedEnvelope.openSigned(identity, sealed, KIND_OFFER, trusted::signPubOf, replayGuard)
             if (opened.fromId != fromId) throw SecurityException("from mismatch")
             if (activeCallId != null || pendingIncoming != null) {
-                sendEnd(callId, fromId, reject = true)
+                sendEnd(callId, fromId, reject = true, busy = true)
                 return
             }
             pendingIncoming = PendingIncoming(callId, fromId, opened.body.getString("sdp"))
@@ -283,7 +285,7 @@ class CallEngine(
             scheduleTimeout(callId, RING_LIMIT_MS, "missed")
             Log.i(TAG, "incoming call $callId from $fromId (signature ok)")
             onMain { listener.onIncomingCall(fromId, callId) }
-            if (!childCamera && trusted.get(fromId)?.kind == "device" &&
+            if (!parallel && !childCamera && trusted.get(fromId)?.kind == "device" &&
                 CallPreview.isOffered(opened.body.optBoolean("preview"), pendingIncoming?.sdp.orEmpty())) {
                 // Establish the video transport while the call is still ringing.
                 // Audio stays disabled until the guardian explicitly accepts.
@@ -460,6 +462,15 @@ class CallEngine(
         }
     }
 
+    fun shutdown() {
+        scope.launch {
+            callMutex.withLock { cleanup() }
+            factory?.dispose()
+            factory = null
+            scope.cancel()
+        }
+    }
+
     fun sendControl(message: JSONObject) {
         val dc = dataChannel
         if (dc != null && dc.state() == DataChannel.State.OPEN) {
@@ -607,10 +618,10 @@ class CallEngine(
         }
     }
 
-    private fun sendEnd(callId: String, toId: String, reject: Boolean) {
+    private fun sendEnd(callId: String, toId: String, reject: Boolean, busy: Boolean = false) {
         scope.launch {
             try {
-                api.endCall(callId, reject)
+                api.endCall(callId, reject, busy)
                 return@launch
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -626,7 +637,7 @@ class CallEngine(
                 signaling.connect()
                 signaling.send(
                     JSONObject().put("type", if (reject) "call.reject" else "call.end")
-                        .put("callId", callId).put("sealed", sealed),
+                        .put("callId", callId).put("sealed", sealed).put("busy", busy),
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "send end failed: ${e.message}")
@@ -821,7 +832,8 @@ class CallEngine(
         private const val TAG = "MimamoriCall"
         private const val RING_LIMIT_MS = 32_000L
         private const val CONNECT_LIMIT_MS = 20_000L
-        private val CALL_SIGNALS = setOf("call.offer", "call.answer", "call.preview-answer", "call.ice", "call.end", "call.reject", "call.missed")
+        private val CALL_SIGNALS = setOf("call.offer", "call.answer", "call.preview-answer", "call.ice",
+            "call.end", "call.reject", "call.missed", "call.answered_elsewhere")
         const val KIND_OFFER = "call.offer"
         const val KIND_ANSWER = "call.answer"
         private const val KIND_PREVIEW = "call.preview-answer"

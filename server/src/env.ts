@@ -19,7 +19,8 @@ export interface Env {
 }
 
 export type Who =
-  | { kind: "parent"; id: string; sub: string; familyId: string | null; signPub?: string; encPub?: string }
+  | { kind: "parent"; id: string; sub: string; familyId: string | null; signPub?: string; encPub?: string;
+      installationId?: string; installationActive?: boolean; sessionExpired?: boolean }
   | { kind: "device"; id: string; familyId: string };
 
 export function json(data: unknown, status = 200): Response {

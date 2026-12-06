@@ -5,15 +5,22 @@ import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import org.osmdroid.config.Configuration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class ParentApp : Application() {
     lateinit var session: ParentSession
         private set
     private var resumedActivity: Activity? = null
+    private val checks = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val isForeground: Boolean get() = resumedActivity != null
 
     override fun onCreate() {
@@ -25,7 +32,13 @@ class ParentApp : Application() {
         })
         manager?.createNotificationChannel(NotificationChannel(CHANNEL_NOTICE, "お知らせ", NotificationManager.IMPORTANCE_DEFAULT))
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityResumed(activity: Activity) { resumedActivity = activity }
+            override fun onActivityResumed(activity: Activity) {
+                resumedActivity = activity
+                if (::session.isInitialized && session.isLoggedIn && activity !is MainActivity) {
+                    val current = session
+                    checks.launch { runCatching { current.refreshDeviceSession() } }
+                }
+            }
             override fun onActivityPaused(activity: Activity) {
                 if (resumedActivity === activity) resumedActivity = null
             }
@@ -45,8 +58,13 @@ class ParentApp : Application() {
         session = ParentSession(this)
     }
 
-    internal fun replaceSession(retired: ParentSession) {
-        if (session === retired) session = ParentSession(this)
+    internal fun replaceSession(retired: ParentSession, openLogin: Boolean = false) {
+        if (session !== retired) return
+        session = ParentSession(this)
+        if (openLogin) ContextCompat.getMainExecutor(this).execute {
+            if (isForeground) startActivity(Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        }
     }
 
     companion object {

@@ -33,6 +33,7 @@
             android:exported="false"
             android:screenOrientation="portrait" />
         <activity android:name=".GuardianProfileActivity" android:exported="false" />
+        <activity android:name=".GuardianDeviceLinkActivity" android:exported="false" />
         <activity android:name=".ChildDetailActivity" android:exported="false" />
 
         <activity

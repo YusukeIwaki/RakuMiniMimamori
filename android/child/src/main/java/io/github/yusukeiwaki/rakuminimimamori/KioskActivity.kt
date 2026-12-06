@@ -57,6 +57,7 @@ class KioskActivity : AppCompatActivity() {
             spacer(16)
             warningView = centered("", 15f, 0xFFFFB5A9.toInt())
             locatingView = centered("", 15f, ChildUi.homeSecondary)
+            spacer(16)
             contacts = GuardianContacts(context)
             addView(contacts, LinearLayout.LayoutParams(-1, -2))
             spacer(12)
@@ -212,8 +213,8 @@ class KioskActivity : AppCompatActivity() {
             messageView.text = "${parent.name} を よんでいるよ…"
             session.callParent(parent.id)
         }
-        contacts.render(guardians, unreadIds, session::avatarFor, onTap = { parent ->
-            if (parent.id in unreadIds) openGuardianMessage(parent.id) else call(parent)
+        contacts.render(guardians, unreadIds, session::avatarFor, onReadMessage = { parent ->
+            openGuardianMessage(parent.id)
         }, onCall = call)
     }
 

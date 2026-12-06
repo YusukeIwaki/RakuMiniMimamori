@@ -1,6 +1,7 @@
 package io.github.yusukeiwaki.rakuminimimamori.parent
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
@@ -8,6 +9,7 @@ import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.github.yusukeiwaki.rakuminimimamori.parent.ParentUi.button
 import io.github.yusukeiwaki.rakuminimimamori.parent.ParentUi.card
+import io.github.yusukeiwaki.rakuminimimamori.parent.ParentUi.label
 import io.github.yusukeiwaki.rakuminimimamori.shared.ApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -15,10 +17,40 @@ import com.google.android.material.R as MaterialR
 import android.widget.LinearLayout
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 
 class GuardianProfileActivity : AppCompatActivity() {
     private val session by lazy { ParentApp.sessionOf(this) }
     private var deleting = false
+    private var devices = listOf<Pair<String, String>>()
+    private var deviceListFailed = false
+    private val scanner = registerForActivityResult(ScanContract()) { result ->
+        val uri = runCatching { Uri.parse(result.contents ?: return@registerForActivityResult) }.getOrNull()
+        val code = uri?.takeIf { it.scheme == "mimamori" && it.authority == "guardian-device" }?.getQueryParameter("code")
+        val key = uri?.takeIf { code != null }?.getQueryParameter("encPub")
+        if (code == null || key == null) {
+            Toast.makeText(this, "保護者端末の追加用 QR を読み取ってください", Toast.LENGTH_LONG).show()
+        } else {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("この端末を追加しますか？")
+                .setMessage("このGoogleアカウントに端末を追加し、見守りと通話を許可します。")
+                .setNegativeButton("キャンセル", null)
+                .setPositiveButton("追加する") { _, _ ->
+                    lifecycleScope.launch {
+                        try {
+                            session.approveInstallationLink(code, key, uri?.getQueryParameter("installationId"),
+                                uri?.getQueryParameter("signPub"), uri?.getQueryParameter("label"))
+                            Toast.makeText(this@GuardianProfileActivity, "追加先の端末で完了を確認してください", Toast.LENGTH_LONG).show()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            Toast.makeText(this@GuardianProfileActivity, "端末を追加できませんでした", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.show()
+        }
+    }
     private val pickAvatar = avatarPicker { photo -> session.myId?.let { session.changeAvatar(it, photo) } }
     private val listener: (String) -> Unit = { event ->
         if (event == "family-synced" || event == "avatars-updated") runOnUiThread {
@@ -38,6 +70,11 @@ class GuardianProfileActivity : AppCompatActivity() {
         render()
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshDevices()
+    }
+
     override fun onStop() {
         session.removeUiListener(listener)
         super.onStop()
@@ -52,6 +89,19 @@ class GuardianProfileActivity : AppCompatActivity() {
                 onIcon = { pickAvatar.launch(arrayOf("image/*")) },
                 onName = { editDisplayName("保護者の名前を変更", name, save = session::renameSelf) },
             )
+            card("保護者端末") {
+                devices.forEach { (deviceId, label) ->
+                    val here = if (deviceId == session.installationId) "（この端末）" else ""
+                    button("$label$here を解除", R.style.ParentTextButton) { confirmUnlink(deviceId, label) }
+                }
+                if (deviceListFailed) button("端末一覧を再読み込み", R.style.ParentTextButton, ::refreshDevices)
+                if (devices.isEmpty() && !deviceListFailed) label("端末一覧を確認しています")
+                button("端末を追加", R.style.ParentTonalButton) {
+                    scanner.launch(ScanOptions().setCaptureActivity(QrScannerActivity::class.java)
+                        .setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("追加用の QR を映してください")
+                        .setBeepEnabled(false))
+                }
+            }
             if (session.canDeleteAccount()) card("DANGER ZONE") {
                 button("アカウントを削除", R.style.ParentTextButton, ::confirmAccountDeletion).apply {
                     setTextColor(MaterialColors.getColor(this, MaterialR.attr.colorError))
@@ -61,6 +111,44 @@ class GuardianProfileActivity : AppCompatActivity() {
         }
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(ParentUi.insetContent(root))
+    }
+
+    private fun refreshDevices() {
+        lifecycleScope.launch {
+            try {
+                session.refreshDeviceSession()
+                if (!session.isLoggedIn) return@launch
+                val rows = session.api.guardianDevices()
+                devices = (0 until rows.length()).map { index ->
+                    rows.getJSONObject(index).let { it.getString("id") to it.getString("label") }
+                }
+                deviceListFailed = false
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                deviceListFailed = true
+            }
+            if (!isDestroyed) render()
+        }
+    }
+
+    private fun confirmUnlink(deviceId: String, label: String) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("$label を解除しますか？")
+            .setMessage("解除した端末は、次に接続したときにログアウトします。")
+            .setNegativeButton("キャンセル", null)
+            .setPositiveButton("解除する") { _, _ ->
+                lifecycleScope.launch {
+                    try {
+                        session.removeInstallation(deviceId)
+                        if (deviceId != session.installationId) refreshDevices()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        Toast.makeText(this@GuardianProfileActivity, "端末を解除できませんでした", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.show()
     }
     private fun confirmAccountDeletion() {
         if (deleting) return

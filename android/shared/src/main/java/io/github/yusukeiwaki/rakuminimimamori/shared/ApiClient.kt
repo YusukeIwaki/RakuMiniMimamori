@@ -50,11 +50,46 @@ class ApiClient(val baseUrl: String, private val tokenProvider: () -> String?) {
 
     suspend fun health(): JSONObject = request("GET", "/health", auth = false)
 
-    suspend fun devLogin(name: String, identity: Identity): JSONObject =
-        request("POST", "/auth/dev", JSONObject().put("name", name).put("signPub", identity.signPubB64).put("encPub", identity.encPubB64), auth = false)
+    suspend fun devLogin(name: String, identity: Identity, installationId: String, label: String): JSONObject =
+        request("POST", "/auth/dev", guardianLogin(identity, installationId, label).put("name", name), auth = false)
 
-    suspend fun googleLogin(idToken: String, name: String?, identity: Identity): JSONObject =
-        request("POST", "/auth/google", JSONObject().put("idToken", idToken).put("name", name).put("signPub", identity.signPubB64).put("encPub", identity.encPubB64), auth = false)
+    suspend fun googleLogin(idToken: String, name: String?, identity: Identity, installationId: String, label: String): JSONObject =
+        request("POST", "/auth/google", guardianLogin(identity, installationId, label).put("idToken", idToken)
+            .put("name", name).put("proof", B64.encode(identity.sign("guardian-login:$installationId:$idToken".toByteArray()))),
+            auth = false)
+
+    private fun guardianLogin(identity: Identity, installationId: String, label: String): JSONObject =
+        JSONObject().put("installationId", installationId).put("label", label)
+            .put("signPub", identity.signPubB64).put("encPub", identity.encPubB64)
+
+    suspend fun guardianDeviceSession(): JSONObject = request("GET", "/guardian-devices/session")
+    suspend fun guardianDevices(): JSONArray = request("GET", "/guardian-devices").getJSONArray("devices")
+    suspend fun unlinkGuardianDevice(id: String) { request("DELETE", "/guardian-devices/$id") }
+    suspend fun migrateGuardianDevice(installationId: String, label: String, identity: Identity): String =
+        request("POST", "/guardian-devices/migrate", guardianLogin(identity, installationId, label)
+            .put("proof", B64.encode(identity.sign("guardian-migrate:$installationId".toByteArray())))).getString("token")
+
+    suspend fun startGuardianDeviceLink(): String = request("POST", "/guardian-devices/link").getString("code")
+    suspend fun pendingGuardianDeviceLink(): String? = request("GET", "/guardian-devices/link").let {
+        if (it.isNull("sealed")) null else it.getString("sealed")
+    }
+    suspend fun approveGuardianDeviceLink(code: String, encPub: String, sealed: String,
+        id: String?, signPub: String?, label: String?) {
+        request("POST", "/guardian-devices/approve", JSONObject().put("code", code).put("encPub", encPub).put("sealed", sealed)
+            .put("installationId", id).put("signPub", signPub).put("label", label))
+    }
+    suspend fun activateGuardianDevice(installationId: String, code: String, identity: Identity): String =
+        request("POST", "/guardian-devices/activate", guardianActivation(installationId, code, identity)).getString("token")
+
+    suspend fun guardianDeviceEnrollment(installationId: String, code: String, identity: Identity,
+        shared: Identity? = null): JSONObject =
+        request("POST", "/guardian-device-enrollment", JSONObject().put("installationId", installationId).put("code", code)
+            .put("proof", B64.encode(identity.sign("guardian-enrollment:$installationId:$code".toByteArray())))
+            .put("activation", shared?.let { guardianActivation(installationId, code, it) }), auth = false)
+
+    private fun guardianActivation(installationId: String, code: String, identity: Identity): JSONObject =
+        JSONObject().put("code", code).put("signPub", identity.signPubB64).put("encPub", identity.encPubB64)
+            .put("proof", B64.encode(identity.sign("guardian-link:$installationId:$code".toByteArray())))
 
     suspend fun createFamily(): JSONObject = request("POST", "/families", JSONObject())
     suspend fun requestGuardianRecovery(deviceId: String): JSONObject =
@@ -140,8 +175,8 @@ class ApiClient(val baseUrl: String, private val tokenProvider: () -> String?) {
 
     suspend fun callState(callId: String): String = request("GET", "/calls/$callId").getString("state")
 
-    suspend fun endCall(callId: String, reject: Boolean) {
-        request("POST", "/calls/$callId/end", JSONObject().put("reject", reject))
+    suspend fun endCall(callId: String, reject: Boolean, busy: Boolean = false) {
+        request("POST", "/calls/$callId/end", JSONObject().put("reject", reject).put("busy", busy))
     }
 
     suspend fun heartbeat(body: JSONObject): JSONObject = request("POST", "/heartbeat", body)

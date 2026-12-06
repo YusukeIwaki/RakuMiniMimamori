@@ -16,7 +16,7 @@ internal class GuardianContacts(context: Context) : LinearLayout(context) {
         guardians: List<MemberKeys>,
         unreadIds: Set<String>,
         avatarFor: (String) -> Bitmap?,
-        onTap: (MemberKeys) -> Unit,
+        onReadMessage: (MemberKeys) -> Unit,
         onCall: (MemberKeys) -> Unit,
     ) {
         removeAllViews()
@@ -25,7 +25,7 @@ internal class GuardianContacts(context: Context) : LinearLayout(context) {
         for (group in guardianRows(displayed)) {
             val row = LinearLayout(context).apply {
                 gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
-                addViewContacts(group, tileWidth, unreadIds, avatarFor, onTap, onCall)
+                addViewContacts(group, tileWidth, unreadIds, avatarFor, onReadMessage, onCall)
             }
             addView(row, LayoutParams(-1, -2).apply { topMargin = dp(context, 12) })
         }
@@ -36,12 +36,13 @@ internal class GuardianContacts(context: Context) : LinearLayout(context) {
         tileWidth: Int,
         unreadIds: Set<String>,
         avatarFor: (String) -> Bitmap?,
-        onTap: (MemberKeys) -> Unit,
+        onReadMessage: (MemberKeys) -> Unit,
         onCall: (MemberKeys) -> Unit,
     ) {
         for (guardian in group) {
-            addView(ChildUi.contact(context, guardian.name, guardian.id, guardian.id in unreadIds, avatarFor(guardian.id)).apply {
-                setOnClickListener { onTap(guardian) }
+            val hasUnreadMessage = guardian.id in unreadIds
+            addView(ChildUi.contact(context, guardian.name, guardian.id, hasUnreadMessage, avatarFor(guardian.id)).apply {
+                if (hasUnreadMessage) setOnClickListener { onReadMessage(guardian) }
                 setOnLongClickListener { onCall(guardian); true }
             }, LayoutParams(dp(context, tileWidth), -2).apply {
                 marginStart = dp(context, 6)

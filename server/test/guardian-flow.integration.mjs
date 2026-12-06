@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 
 const base = process.env.MIMAMORI_TEST_URL || "http://127.0.0.1:8787";
 const suffix = randomUUID();
@@ -86,6 +86,13 @@ assert.equal((await api("POST", "/guardian-invites/finish", qr, guest.token)).ke
 await api("POST", "/guardian-invites/finish", qr, stranger.token, 409);
 const guestRoster = await api("GET", "/family", undefined, guest.token);
 assert.deepEqual(guestRoster.deviceIds, [first.deviceId]);
+assert.deepEqual(guestRoster.members.filter(({ kind }) => kind === "device").map(({ id }) => id), [first.deviceId]);
+assert.equal(guestRoster.keyList, null);
+assert.equal(guestRoster.keyListVersion, 1);
+assert.equal(JSON.stringify(guestRoster).includes(second.deviceId), false);
+assert.equal(JSON.stringify(guestRoster).includes("Second"), false);
+assert.equal((await api("GET", "/key-list", undefined, guest.token)).keyList, null);
+assert.equal((await api("GET", "/key-list", undefined, owner.token)).keyList.body, roster);
 assert.equal(guestRoster.canEnrollDevice, false);
 assert.equal((await api("GET", "/config?deviceId=" + first.deviceId, undefined, guest.token)).config.sealedForParent, "guest-first-mirror");
 await api("GET", "/device-state?deviceId=" + second.deviceId, undefined, guest.token, 403);
@@ -256,10 +263,11 @@ await api("POST", "/calls/" + freshCall.callId + "/end", {}, owner.token);
 console.log("PASS call state and idempotent REST hangup are scoped to participants and do not end newer calls");
 
 
-async function leaveRequest(parent, deviceId) {
+async function leaveRequest(parent, deviceId, signedMembers = []) {
   const plan = await api("GET", "/device-guardian?deviceId=" + deviceId, undefined, parent.token);
   const family = await api("GET", "/family", undefined, parent.token);
-  const roster = ["mimamori-keylist-v1", "version=" + plan.version, ...family.members
+  const members = [...new Map([...signedMembers, ...family.members].map((member) => [member.id, member])).values()];
+  const roster = ["mimamori-keylist-v1", "version=" + plan.version, ...members
     .filter((member) => plan.memberIds.includes(member.id))
     .map((m) => `member=${m.id}|${m.kind}|${m.name}|${m.signPub}|${m.encPub}|${m.callOrder}`)].join("\n");
   return { deviceId, version: plan.version, roster, signature: sign("sha256", Buffer.from(roster), parent.privateKey).toString("base64") };
@@ -271,7 +279,11 @@ await api("DELETE", "/device-guardian", { ...departure, signature: "invalid" }, 
 await api("DELETE", "/device-guardian", departure, first.deviceToken, 403);
 await api("POST", "/guardian-messages", { ...note1, id: randomUUID() }, owner.token);
 assert.equal((await api("DELETE", "/device-guardian", departure, owner.token)).familyId, familyId);
-assert.deepEqual((await api("GET", "/family", undefined, owner.token)).deviceIds, [second.deviceId]);
+const afterOwnerLeaves = await api("GET", "/family", undefined, owner.token);
+assert.deepEqual(afterOwnerLeaves.deviceIds, [second.deviceId]);
+assert.equal(afterOwnerLeaves.keyList, null);
+assert.equal(JSON.stringify(afterOwnerLeaves).includes(first.deviceId), false);
+assert.equal(JSON.stringify(afterOwnerLeaves).includes("あおい"), false);
 assert.deepEqual((await api("GET", "/family", undefined, first.deviceToken)).guardianIds, [guest.parentId]);
 assert.deepEqual((await api("GET", "/family", undefined, first.deviceToken)).avatars, avatarIndex(firstAvatar, guestAvatar));
 assert.deepEqual((await api("GET", "/guardian-messages", undefined, first.deviceToken)).messages, []);
@@ -280,7 +292,9 @@ await api("PUT", "/device-name", { deviceId: first.deviceId, name: "Denied" }, o
 await api("POST", "/calls", { to: first.deviceId, sealedOffer: "denied" }, owner.token, 403);
 assert.equal((await api("POST", "/locations", locationPayload("last", Date.now(), "stale departed recipient"), first.deviceToken)).saved, false);
 
-assert.equal((await api("DELETE", "/device-guardian", await leaveRequest(guest, first.deviceId), guest.token)).familyId, null);
+// The guest already verified and saved this roster when the child approved the invitation.
+assert.equal((await api("DELETE", "/device-guardian", await leaveRequest(guest, first.deviceId, ownerRoster.members),
+  guest.token)).familyId, null);
 await api("GET", "/family", undefined, first.deviceToken, 401);
 await api("POST", "/heartbeat", { battery: 88 }, first.deviceToken, 401);
 await api("GET", "/family", undefined, guest.token, 409);
@@ -393,3 +407,137 @@ assert.equal(sameGoogleAccount.familyId, null);
 await api("DELETE", "/profile/account", undefined, sameGoogleAccount.token);
 await api("GET", "/family", undefined, sameGoogleAccount.token, 401);
 console.log("PASS deletion is unavailable with managed children and revokes both empty-family and familyless accounts");
+
+const installationA = randomUUID();
+const installationB = randomUUID();
+const installLogin = (name, installationId, keys, label) => api("POST", "/auth/dev", {
+  name: `${name}-${suffix}`, installationId, label, signPub: keys.signPub, encPub: keys.encPub,
+});
+const enrolled = await api("POST", "/guardian-devices/migrate", {
+  installationId: installationA, label: "Phone A",
+  proof: sign("sha256", Buffer.from("guardian-migrate:" + installationA), newKeys.privateKey).toString("base64"),
+}, reinstalled.token);
+await api("GET", "/guardian-devices/session", undefined, reinstalled.token, 401);
+const pending = await installLogin("recovery-owner", installationB, makeKeys(), "Phone B");
+assert.equal((await api("GET", "/guardian-devices/session", undefined, pending.token)).active, false);
+await api("GET", "/locations?deviceId=" + recoveryChild.deviceId, undefined, pending.token, 403);
+const link = await api("POST", "/guardian-devices/link", {}, pending.token);
+assert.equal((await api("GET", "/guardian-devices/link", undefined, pending.token)).sealed, null);
+const pendingKeys = JSON.parse(Buffer.from(pending.token.split(".")[1], "base64url"));
+await api("POST", "/guardian-devices/approve", { code: link.code, encPub: newKeys.encPub, sealed: "capsule" },
+  enrolled.token, 409);
+await api("POST", "/guardian-devices/approve", { code: link.code, encPub: pendingKeys.encPub, sealed: "capsule" }, enrolled.token);
+assert.equal((await api("GET", "/guardian-devices/link", undefined, pending.token)).sealed, "capsule");
+const activate = {
+  code: link.code, signPub: newKeys.signPub, encPub: newKeys.encPub,
+  proof: sign("sha256", Buffer.from(`guardian-link:${installationB}:${link.code}`), newKeys.privateKey).toString("base64"),
+};
+await api("POST", "/guardian-devices/activate", { ...activate, proof: "invalid" }, pending.token, 403);
+const linked = await api("POST", "/guardian-devices/activate", activate, pending.token);
+const retryLink = await api("POST", "/guardian-devices/activate", activate, pending.token);
+assert.equal((await api("GET", "/guardian-devices/session", undefined, retryLink.token)).active, true);
+assert.deepEqual((await api("GET", "/guardian-devices", undefined, linked.token)).devices.map(({ label }) => label), ["Phone A", "Phone B"]);
+assert.deepEqual((await api("GET", "/family", undefined, linked.token)).deviceIds, [recoveryChild.deviceId]);
+
+const caller = await avatarSocket(recoveryChild.deviceToken);
+const phoneA = await avatarSocket(enrolled.token);
+const phoneB = await avatarSocket(linked.token);
+try {
+  const { callId } = await api("POST", "/calls", { to: original.parentId, sealedOffer: "same encrypted offer" },
+    recoveryChild.deviceToken);
+  await frameSeen(phoneA, (frame) => frame.type === "call.offer" && frame.callId === callId && frame.parallel);
+  await frameSeen(phoneB, (frame) => frame.type === "call.offer" && frame.callId === callId && frame.parallel);
+  phoneB.send({ type: "call.answer", callId, sealed: "winning answer" });
+  await frameSeen(caller, (frame) => frame.type === "call.answer" && frame.sealed === "winning answer");
+  await frameSeen(phoneA, (frame) => frame.type === "call.answered_elsewhere" && frame.callId === callId);
+  phoneA.send({ type: "call.answer", callId, sealed: "late answer" });
+  await api("POST", `/calls/${callId}/end`, { reject: true }, enrolled.token);
+  assert.equal((await api("GET", `/calls/${callId}`, undefined, enrolled.token)).state, "ended");
+  assert.equal((await api("GET", `/calls/${callId}`, undefined, linked.token)).state, "accepted");
+  await api("POST", `/calls/${callId}/end`, { reject: true }, linked.token);
+  assert.equal((await api("GET", `/calls/${callId}`, undefined, linked.token)).state, "accepted");
+  assert.equal(caller.frames.some((frame) => frame.sealed === "late answer"), false);
+  await api("POST", `/calls/${callId}/end`, {}, linked.token);
+
+  const declineCall = async (overWebSocket) => {
+    const { callId: id } = await api("POST", "/calls", { to: original.parentId, sealedOffer: "offer to decline" },
+      recoveryChild.deviceToken);
+    await frameSeen(phoneA, (frame) => frame.type === "call.offer" && frame.callId === id);
+    await frameSeen(phoneB, (frame) => frame.type === "call.offer" && frame.callId === id);
+    if (overWebSocket) {
+      phoneA.send({ type: "call.reject", callId: id });
+    } else {
+      await api("POST", `/calls/${id}/end`, { reject: true }, enrolled.token);
+    }
+    await frameSeen(caller, (frame) => frame.type === "call.reject" && frame.callId === id);
+    await frameSeen(phoneB, (frame) => frame.type === "call.end" && frame.callId === id);
+    phoneB.send({ type: "call.answer", callId: id, sealed: "answer after rejection" });
+    assert.equal((await api("GET", `/calls/${id}`, undefined, linked.token)).state, "ended");
+    assert.equal((await api("GET", `/calls/${id}`, undefined, recoveryChild.deviceToken)).state, "ended");
+    assert.equal(caller.frames.some((frame) => frame.callId === id && frame.type === "call.answer"), false);
+  };
+  await declineCall(false);
+  await declineCall(true);
+
+  const { callId: busyId } = await api("POST", "/calls", { to: original.parentId, sealedOffer: "offer while busy" },
+    recoveryChild.deviceToken);
+  await api("POST", `/calls/${busyId}/end`, { reject: true, busy: true }, enrolled.token);
+  assert.equal((await api("GET", `/calls/${busyId}`, undefined, enrolled.token)).state, "ended");
+  assert.equal((await api("GET", `/calls/${busyId}`, undefined, linked.token)).state, "ringing");
+  phoneB.send({ type: "call.answer", callId: busyId, sealed: "answer from available device" });
+  await frameSeen(caller, (frame) => frame.type === "call.answer" && frame.callId === busyId);
+  await api("POST", `/calls/${busyId}/end`, {}, linked.token);
+
+  await api("DELETE", `/guardian-devices/${installationA}`, undefined, linked.token);
+  await frameSeen(phoneA, (frame) => frame.type === "guardian.device_unlinked");
+  await api("GET", "/guardian-devices/session", undefined, enrolled.token, 401);
+  assert.deepEqual((await api("GET", "/guardian-devices", undefined, linked.token)).devices.map(({ id }) => id),
+    [installationB]);
+} finally {
+  caller.socket.close();
+  phoneA.socket.close();
+  phoneB.socket.close();
+}
+console.log("PASS same-account installations ring together, settle on the first answer or decline, and revoke deleted device sessions");
+
+await api("DELETE", `/guardian-devices/${installationB}`, undefined, linked.token);
+await api("GET", "/guardian-devices/session", undefined, linked.token, 401);
+const replacementKeys = makeKeys();
+const replacement = await installLogin("recovery-owner", randomUUID(), replacementKeys, "Replacement");
+assert.equal((await api("GET", "/guardian-devices/session", undefined, replacement.token)).active, false);
+await api("POST", "/guardian-invites/recover", { deviceId: recoveryChild.deviceId }, replacement.token);
+const replacementInvite = (await api("GET", "/guardian-invites/pending", undefined, recoveryChild.deviceToken)).invite;
+const { code: replacementCode } = await api("POST", "/guardian-invites/issue", { id: replacementInvite.id },
+  recoveryChild.deviceToken);
+const replacementQr = { ...recoveryQr, code: replacementCode };
+await api("POST", "/guardian-invites/claim", { ...replacementQr, mac: "proof" }, replacement.token);
+const replacementRoster = childRoster(3, replacementKeys);
+await api("POST", "/guardian-invites/approve", {
+  id: replacementInvite.id, version: 3, roster: replacementRoster,
+  signature: sign("sha256", Buffer.from(replacementRoster), recoveryChild.privateKey).toString("base64"),
+}, recoveryChild.deviceToken);
+await api("POST", "/guardian-invites/finish", replacementQr, replacement.token);
+assert.equal((await api("GET", "/guardian-devices/session", undefined, replacement.token)).active, true);
+assert.deepEqual((await api("GET", "/family", undefined, replacement.token)).deviceIds, [recoveryChild.deviceId]);
+console.log("PASS child-approved recovery works when no previously linked guardian device remains");
+
+const qrOnlyId = randomUUID();
+const qrOnlyCode = randomBytes(32).toString("base64url");
+const qrOnlyKeys = makeKeys();
+const proofForEnrollment = sign("sha256", Buffer.from(`guardian-enrollment:${qrOnlyId}:${qrOnlyCode}`),
+  qrOnlyKeys.privateKey).toString("base64");
+const qrOnly = { installationId: qrOnlyId, code: qrOnlyCode, proof: proofForEnrollment };
+assert.equal((await api("POST", "/guardian-device-enrollment", qrOnly)).sealed, null);
+await api("POST", "/guardian-devices/approve", {
+  installationId: qrOnlyId, code: qrOnlyCode, label: "QR phone",
+  signPub: qrOnlyKeys.signPub, encPub: qrOnlyKeys.encPub, sealed: "QR capsule",
+}, replacement.token);
+await api("POST", "/guardian-device-enrollment", { ...qrOnly, proof: "invalid" }, undefined, 403);
+assert.equal((await api("POST", "/guardian-device-enrollment", qrOnly)).sealed, "QR capsule");
+const qrOnlyLinked = await api("POST", "/guardian-device-enrollment", { ...qrOnly, activation: {
+  code: qrOnlyCode, signPub: replacementKeys.signPub, encPub: replacementKeys.encPub,
+  proof: sign("sha256", Buffer.from(`guardian-link:${qrOnlyId}:${qrOnlyCode}`), replacementKeys.privateKey).toString("base64"),
+} });
+assert.equal(qrOnlyLinked.parentId, original.parentId);
+assert.deepEqual((await api("GET", "/family", undefined, qrOnlyLinked.token)).deviceIds, [recoveryChild.deviceId]);
+console.log("PASS QR approval securely links an installation without Google credentials on that device");

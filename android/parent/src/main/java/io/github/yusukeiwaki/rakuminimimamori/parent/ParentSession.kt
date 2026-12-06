@@ -3,11 +3,14 @@ package io.github.yusukeiwaki.rakuminimimamori.parent
 import android.content.Context
 import android.app.KeyguardManager
 import android.os.PowerManager
+import android.os.Build
 import io.github.yusukeiwaki.rakuminimimamori.parent.call.IncomingCallAlert
 import android.content.Intent
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
 import io.github.yusukeiwaki.rakuminimimamori.parent.call.ParentCallActivity
 import io.github.yusukeiwaki.rakuminimimamori.parent.call.ParentCallNotifications
 import io.github.yusukeiwaki.rakuminimimamori.parent.call.TelecomHelper
@@ -81,6 +84,15 @@ class ParentSession(context: Context) : SignalingClient.Listener {
 
     val myId: String? get() = store.get("parent_id")
     val isLoggedIn: Boolean get() = store.getSecret("jwt") != null && myId != null
+    val installationId: String = store.get("installation_id") ?: UUID.randomUUID().toString().also {
+        store.put("installation_id", it)
+    }
+    @Volatile var installationPending: Boolean = store.getBoolean("installation_pending")
+        private set
+    @Volatile private var retired = false
+    private val installationUpdates = Mutex()
+    private val credentialCleanup = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val installationLabel get() = Build.MODEL
     fun familyId(): String? = store.get("family_id")
     fun myName(): String = store.get("my_name") ?: "おうちのひと"
 
@@ -163,14 +175,16 @@ class ParentSession(context: Context) : SignalingClient.Listener {
     // ---------- ログイン / family / 鍵リスト ----------
 
     suspend fun devLogin(name: String) {
-        val res = api.devLogin(name, identity)
+        val res = api.devLogin(name, identity, installationId, installationLabel)
         storeLogin(res, name)
+        refreshDeviceSession()
         if (familyId() != null) syncFamily()
     }
 
     suspend fun googleLogin(idToken: String, name: String?) {
-        val res = api.googleLogin(idToken, name, identity)
+        val res = api.googleLogin(idToken, name, identity, installationId, installationLabel)
         storeLogin(res, name ?: "おうちのひと")
+        refreshDeviceSession()
         if (familyId() != null) syncFamily()
     }
 
@@ -184,6 +198,91 @@ class ParentSession(context: Context) : SignalingClient.Listener {
     }
 
     private fun myCallOrder(): Int = trusted.get(myId ?: "")?.callOrder ?: 0
+
+    suspend fun refreshDeviceSession() = installationUpdates.withLock {
+        if (retired || !isLoggedIn) return@withLock
+        try {
+            var state = api.guardianDeviceSession()
+            if (state.isNull("installationId")) {
+                val token = api.migrateGuardianDevice(installationId, installationLabel, identity)
+                store.putSecret("jwt", token)
+                signaling.close()
+                state = api.guardianDeviceSession()
+            }
+            installationPending = !state.getBoolean("active")
+            store.putBoolean("installation_pending", installationPending)
+        } catch (error: ApiException) {
+            if (error.status != 401 && error.status != 403) throw error
+            if (error.message?.contains("\"session_expired\"") == true) {
+                store.putSecret("jwt", null)
+                persistentSignalingJob?.cancel()
+                persistentSignalingJob = null
+                signaling.close()
+                notifyUi("family-synced")
+            } else resetUnlinkedDevice()
+        }
+    }
+
+    internal suspend fun removeInstallation(id: String) {
+        api.unlinkGuardianDevice(id)
+        if (id == installationId) resetUnlinkedDevice()
+    }
+
+    @Synchronized private fun resetUnlinkedDevice() {
+        if (retired) return
+        retired = true
+        incomingAlert.stop()
+        val callId = engine.currentCallId
+        callNotifications.clear(callId)
+        TelecomHelper.onCallEnded(callId)
+        engine.shutdown()
+        clearFamily()
+        avatars.pendingOwnDigest = null
+        store.clear()
+        scope.cancel()
+        credentialCleanup.launch {
+            runCatching { CredentialManager.create(appCtx).clearCredentialState(ClearCredentialStateRequest()) }
+            credentialCleanup.cancel()
+        }
+        (appCtx as ParentApp).replaceSession(this, openLogin = true)
+    }
+
+    internal suspend fun approveInstallationLink(code: String, recipientKey: String,
+        id: String?, signPub: String?, label: String?) {
+        val me = myId ?: error("ログインが必要です")
+        val contents = JSONObject().put("parentId", me)
+            .put("signPub", identity.signPubB64).put("encPub", identity.encPubB64)
+            .put("signPriv", B64.encode(identity.signPrivatePkcs8()))
+            .put("encPriv", B64.encode(identity.encPrivatePkcs8()))
+            .put("trusted", KeyList.canonicalBody(0, trusted.all()))
+        val sealed = identity.sealTo(recipientKey, "guardian-device:$code", contents.toString().toByteArray())
+        api.approveGuardianDeviceLink(code, recipientKey, sealed, id, signPub, label)
+    }
+
+    internal suspend fun completeInstallationLink(code: String, sealed: String, enrollment: Boolean) {
+        val contents = JSONObject(identity.open("guardian-device:$code", sealed).decodeToString())
+        val shared = Identity.fromPkcs8(B64.decode(contents.getString("signPriv")), contents.getString("signPub"),
+            B64.decode(contents.getString("encPriv")), contents.getString("encPub"))
+        val members = KeyList.parseBody(contents.getString("trusted")).second
+        val token = if (enrollment) {
+            val result = api.guardianDeviceEnrollment(installationId, code, identity, shared)
+            check(result.getString("parentId") == contents.getString("parentId")) { "Google アカウントが一致しません" }
+            store.put("parent_id", result.getString("parentId"))
+            store.put("family_id", result.optString("familyId").takeUnless { it.isBlank() || it == "null" })
+            store.put("my_name", result.getString("name"))
+            result.getString("token")
+        } else {
+            check(contents.getString("parentId") == myId) { "Google アカウントが一致しません" }
+            api.activateGuardianDevice(installationId, code, shared)
+        }
+        trusted.reset()
+        trusted.replaceAll(members)
+        store.adoptGuardianIdentity(shared, token)
+        signaling.close()
+        engine.shutdown()
+        scope.cancel()
+        (appCtx as ParentApp).replaceSession(this, openLogin = true)
+    }
 
     suspend fun ensureFamily(): String {
         familyId()?.let { return it }
@@ -224,6 +323,7 @@ class ParentSession(context: Context) : SignalingClient.Listener {
                     trusted.applyKeyList(list.getString("body"), list.getString("signatures"), me, identity.signPubB64)
                 }
                 store.put("family_id", result.getString("familyId"))
+                if (installationPending) refreshDeviceSession()
                 syncFamily()
                 signaling.close()
                 startPersistentSignaling()
@@ -240,7 +340,8 @@ class ParentSession(context: Context) : SignalingClient.Listener {
         val byId = (trusted.all() + extraMembers).associateBy { it.id }.toMutableMap()
         byId.putIfAbsent(me, MemberKeys(me, "parent", myName(), identity.signPubB64, identity.encPubB64, myCallOrder()))
         val members = byId.values.sortedBy { it.id }
-        val serverVersion = api.family().optJSONObject("keyList")?.optInt("version") ?: 0
+        val family = api.family()
+        val serverVersion = family.optInt("keyListVersion", family.optJSONObject("keyList")?.optInt("version") ?: 0)
         val version = serverVersion + 1
         val body = KeyList.canonicalBody(version, members)
         val signatures = JSONArray().put(JSONObject().put("by", me).put("sig", B64.encode(identity.sign(body.toByteArray()))))
@@ -257,6 +358,7 @@ class ParentSession(context: Context) : SignalingClient.Listener {
             api.family()
         } catch (error: ApiException) {
             if (error.status != 409) throw error
+            if (installationPending) return@withLock
             clearFamily()
             notifyUi("family-synced")
             return@withLock
@@ -291,8 +393,11 @@ class ParentSession(context: Context) : SignalingClient.Listener {
             guardiansByDevice.keys.retainAll(byDevice.keys().asSequence().toSet())
             for (id in byDevice.keys()) guardiansByDevice[id] = byDevice.getJSONArray(id).stringSet()
         }
-        res.optJSONArray("members")?.let { members ->
-            trusted.retainMembers((0 until members.length()).map { members.getJSONObject(it).getString("id") }.toSet())
+        if (!res.optBoolean("keyListRestricted")) {
+            // A scoped response is not the full roster used to sign a guardian departure.
+            res.optJSONArray("members")?.let { members ->
+                trusted.retainMembers((0 until members.length()).map { members.getJSONObject(it).getString("id") }.toSet())
+            }
         }
         canEnrollDevice = res.optBoolean("canEnrollDevice", true)
         store.putBoolean("can_enroll_device", canEnrollDevice)
@@ -691,12 +796,14 @@ class ParentSession(context: Context) : SignalingClient.Listener {
 
     /** local flavor 用: 着信と端末状態を WebSocket で受ける。本番は FCM で起こされてから繋ぐ。 */
     @Synchronized fun startPersistentSignaling() {
-        if (!isLoggedIn || familyId() == null || recoveryDevices != null) return
+        if (!isLoggedIn || installationPending || familyId() == null || recoveryDevices != null) return
         signaling.connect()
         if (persistentSignalingJob?.isActive == true) return
         persistentSignalingJob = scope.launch {
             while (isActive) {
                 delay(20_000)
+                runCatching { refreshDeviceSession() }
+                if (retired) break
                 if (!signaling.isConnected) signaling.connect() else signaling.ping()
                 avatars.requestMissing()
             }
@@ -710,6 +817,8 @@ class ParentSession(context: Context) : SignalingClient.Listener {
                 signaling.connect()
             }
             "members_updated" -> scope.launch { runCatching { syncFamily() } }
+            "guardian_device_unlinked" -> scope.launch { runCatching { refreshDeviceSession() } }
+            "call_state_changed" -> scope.launch { engine.reconcileCall() }
             "device_silent" -> showNotice("端末から応答がありません", "生存報告が1時間以上途絶えています")
         }
     }
@@ -740,13 +849,19 @@ class ParentSession(context: Context) : SignalingClient.Listener {
             }
             "device.state" -> msg.optJSONObject("state")?.let { updateDeviceState(it.optString("deviceId"), it) }
             "members.updated" -> scope.launch { runCatching { syncFamily() } }
+            "guardian.device_unlinked" -> scope.launch { runCatching { refreshDeviceSession() } }
             "device.silent" -> showNotice("端末から応答がありません", "生存報告が1時間以上途絶えています")
             "maintenance.result" -> notifyUi("maintenance-result:${msg.optString("deviceId")}:${msg.optBoolean("accepted")}:${msg.optString("mode")}")
             else -> Log.d(TAG, "ws message: ${msg.optString("type")}")
         }
     }
 
-    override fun onClosed(reason: String) = notifyUi("ws-closed")
+    override fun onClosed(reason: String) {
+        if (reason == "device unlinked" || reason == "guardian keys changed") {
+            scope.launch { runCatching { refreshDeviceSession() } }
+        }
+        notifyUi("ws-closed")
+    }
 
     fun showNotice(title: String, text: String) {
         val notification = NotificationCompat.Builder(appCtx, ParentApp.CHANNEL_NOTICE)

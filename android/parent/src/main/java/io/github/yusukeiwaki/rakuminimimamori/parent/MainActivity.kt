@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var session: ParentSession
     private var home: ScrollView? = null
     private var googleLoginInProgress = false
+    private var sessionChecked = false
 
     private val uiListener: (String) -> Unit = { event ->
         handler.post {
@@ -68,18 +69,42 @@ class MainActivity : AppCompatActivity() {
         session = ParentApp.sessionOf(this)
         requestPermissionsIfNeeded()
         io.github.yusukeiwaki.rakuminimimamori.parent.call.TelecomHelper.registerAccount(this)
-        ParentWakeup.start(this)
         session.addUiListener(uiListener)
-        if (session.isLoggedIn) session.startPersistentSignaling()
         render()
     }
 
     override fun onResume() {
         super.onResume()
+        val current = ParentApp.sessionOf(this)
+        if (current !== session) {
+            session.removeUiListener(uiListener)
+            session = current
+            session.addUiListener(uiListener)
+            sessionChecked = false
+        }
         if (!googleLoginInProgress) render()
-        if (session.familyId() != null) scope.launch { runCatching { session.syncFamily() } }
-        session.devices().forEach { device ->
-            scope.launch { runCatching { session.refreshDeviceState(device.id) } }
+        if (!googleLoginInProgress && session.isLoggedIn) checkSession()
+    }
+
+    private fun checkSession() {
+        scope.launch {
+            val checked = session
+            runCatching { checked.refreshDeviceSession() }.onSuccess {
+                if (checked !== ParentApp.sessionOf(this@MainActivity) || !checked.isLoggedIn) return@onSuccess
+                sessionChecked = true
+                if (checked.familyId() != null) runCatching { checked.syncFamily() }
+                if (!checked.installationPending) {
+                    ParentWakeup.start(this@MainActivity)
+                    checked.startPersistentSignaling()
+                    checked.devices().forEach { device ->
+                        launch { runCatching { checked.refreshDeviceState(device.id) } }
+                    }
+                }
+                render()
+            }.onFailure {
+                if (it is CancellationException) throw it
+                if (!sessionChecked && checked === session) renderSessionCheck(failed = true)
+            }
         }
     }
 
@@ -93,9 +118,45 @@ class MainActivity : AppCompatActivity() {
         val recovery = session.recoveryDevices
         when {
             !session.isLoggedIn -> renderLogin()
+            !sessionChecked -> renderSessionCheck()
+            session.installationPending -> renderDeviceSetup(recovery.orEmpty())
             recovery != null -> renderRecovery(recovery)
             else -> renderHome()
         }
+    }
+
+    private fun renderSessionCheck(failed: Boolean = false) {
+        setContentView(ParentUi.insetContent(ParentUi.scrollRoot(this) {
+            title("みまもり保護者")
+            if (failed) {
+                label("端末の登録を確認できませんでした。通信状況を確認してください。")
+                button("再試行") {
+                    renderSessionCheck()
+                    checkSession()
+                }
+            } else label("端末の登録を確認しています…")
+        }))
+    }
+
+    private fun renderDeviceSetup(devices: Map<String, String>) {
+        setContentView(ParentUi.insetContent(ParentUi.scrollRoot(this) {
+            title("この保護者端末を追加")
+            label("登録済みの保護者端末で「保護者プロフィール編集」を開いて承認してください。")
+            button("追加用の QR を表示") {
+                startActivity(Intent(this@MainActivity, GuardianDeviceLinkActivity::class.java))
+            }
+            if (devices.isNotEmpty()) {
+                card("登録済みの端末が使えない場合") {
+                    label("子ども端末で復帰を承認すると、このアカウントの以前の保護者端末は解除されます。")
+                    devices.forEach { (id, name) ->
+                        button("$name で復帰を承認", R.style.ParentTextButton) {
+                            startActivity(Intent(this@MainActivity, PairingActivity::class.java)
+                                .putExtra(PairingActivity.RECOVERY_DEVICE, id))
+                        }
+                    }
+                }
+            }
+        }))
     }
 
     private fun renderRecovery(devices: Map<String, String>) {
@@ -125,6 +186,7 @@ class MainActivity : AppCompatActivity() {
                             runCatching {
                                 withContext(Dispatchers.Default) { session.devLogin(nameInput.text.toString().ifBlank { "おうちのひと" }) }
                             }.onSuccess {
+                                sessionChecked = true
                                 ParentWakeup.start(this@MainActivity)
                                 session.startPersistentSignaling()
                                 render()
@@ -141,6 +203,7 @@ class MainActivity : AppCompatActivity() {
                             try {
                                 val token = requestGoogleIdToken(clientId)
                                 withContext(Dispatchers.Default) { session.googleLogin(token, null) }
+                                sessionChecked = true
                                 ParentWakeup.start(this@MainActivity)
                                 session.startPersistentSignaling()
                                 render()
@@ -159,6 +222,9 @@ class MainActivity : AppCompatActivity() {
                     }.isEnabled = clientId.isNotBlank()
                     if (clientId.isBlank()) {
                         statusView.text = "このビルドでは Google ログインが設定されていません。"
+                    }
+                    button("登録済みの端末から追加", R.style.ParentTextButton) {
+                        startActivity(Intent(this@MainActivity, GuardianDeviceLinkActivity::class.java))
                     }
                 }
             }

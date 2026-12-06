@@ -42,6 +42,16 @@ class IdentityStore(context: Context, prefsName: String = "mimamori-identity") {
         }.apply()
     }
 
+    @Synchronized
+    fun adoptGuardianIdentity(identity: Identity, token: String) {
+        check(prefs.edit().putString("sign_pub", identity.signPubB64).putString("enc_pub", identity.encPubB64)
+            .putString("sign_priv_wrapped", wrap(identity.signPrivatePkcs8()))
+            .putString("enc_priv_wrapped", wrap(identity.encPrivatePkcs8()))
+            .putString("secret:jwt", wrap(token.toByteArray())).putBoolean("installation_pending", false).commit()) {
+            "Could not save the linked device"
+        }
+    }
+
     fun getSecret(key: String): String? = prefs.getString("secret:$key", null)?.let { String(unwrap(it)) }
 
     fun put(key: String, value: String?) {
