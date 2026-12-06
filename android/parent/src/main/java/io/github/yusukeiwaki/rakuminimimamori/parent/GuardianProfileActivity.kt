@@ -133,15 +133,22 @@ class GuardianProfileActivity : AppCompatActivity() {
     }
 
     private fun confirmUnlink(deviceId: String, label: String) {
+        val isCurrentDevice = deviceId == session.installationId
+        val title = if (isCurrentDevice) "この端末を解除しますか？" else "$label を解除しますか？"
+        val message = if (isCurrentDevice) {
+            "この端末を解除すると、すぐにログアウトします。"
+        } else {
+            "解除した端末は、解除通知を受け取ったときか、次にサーバーへ接続したときにログアウトします。"
+        }
         MaterialAlertDialogBuilder(this)
-            .setTitle("$label を解除しますか？")
-            .setMessage("解除した端末は、次に接続したときにログアウトします。")
+            .setTitle(title)
+            .setMessage(message)
             .setNegativeButton("キャンセル", null)
-            .setPositiveButton("解除する") { _, _ ->
+            .setPositiveButton(if (isCurrentDevice) "解除してログアウト" else "解除する") { _, _ ->
                 lifecycleScope.launch {
                     try {
                         session.removeInstallation(deviceId)
-                        if (deviceId != session.installationId) refreshDevices()
+                        if (!isCurrentDevice) refreshDevices()
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
