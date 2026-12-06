@@ -1,8 +1,8 @@
 {
-  // 本番: `npx wrangler d1 create mimamori` の database_id に差し替えて deploy する。
+  // アプリ名: RakuMiniMimamori (Worker 名は小文字の rakuminimimamori)
   // ローカル: `wrangler dev --local` では D1 / Durable Object ともに
-  // .wrangler/state 配下の SQLite で動くため、id はプレースホルダでよい。
-  "name": "mimamori",
+  // .wrangler/state 配下の SQLite で動く。
+  "name": "rakuminimimamori",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "durable_objects": {
@@ -14,8 +14,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "mimamori",
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_name": "rakuminimimamori",
+      "database_id": "bf94df04-83b3-45af-a990-b0d3b469cc0c"
     }
   ],
   "vars": {

@@ -34,10 +34,10 @@ scripts/run-local.sh install
 
 | ディレクトリ | 中身 |
 |---|---|
-| [server/](server/) | Cloudflare Workers（TypeScript）。Worker 入口＋ FamilyHub Durable Object（SQLite）＋ D1 索引 |
+| [server/](server/) | Cloudflare Workers（TypeScript）。Worker `rakuminimimamori`、FamilyHub Durable Object（SQLite）、D1 `rakuminimimamori` |
 | [android/shared/](android/shared/) | 両アプリ共通: HPKE/ECDSA（CryptoBox）、API、シグナリング、WebRTC CallEngine |
-| [android/child/](android/child/) | 子ども端末アプリ `jp.example.mimamori`（Device Owner / キオスク / 位置リース） |
-| [android/parent/](android/parent/) | 保護者アプリ `jp.example.mimamori.parent`（管理画面 / 地図 / ConnectionService） |
+| [android/child/](android/child/) | 子ども端末アプリ `io.github.yusukeiwaki.rakuminimimamori`（Device Owner / キオスク / 位置リース） |
+| [android/parent/](android/parent/) | 保護者アプリ `io.github.yusukeiwaki.rakuminimimamori.parent`（管理画面 / 地図 / ConnectionService） |
 | [scripts/](scripts/) | ローカル起動、サーバー API スモーク（`smoke_server.py`）、UI 駆動（`drive_ui.py`） |
 | [tools/](tools/) | ローカル用 coturn 設定 |
 | [docs/](docs/) | ローカル開発（[LOCAL_DEV.md](docs/LOCAL_DEV.md)）、暗号プロトコル（[PROTOCOL.md](docs/PROTOCOL.md)） |

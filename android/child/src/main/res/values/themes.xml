@@ -1,6 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="AppTheme" parent="Theme.AppCompat.Light.NoActionBar">
-        <item name="android:windowBackground">@android:color/white</item>
+    <style name="ChildInviteOutlinedButton">
+        <item name="materialButtonStyle">@style/Widget.Material3.Button.OutlinedButton</item>
+    </style>
+    <style name="ChildInviteFilledButton">
+        <item name="materialButtonStyle">@style/Widget.Material3.Button</item>
+    </style>
+    <style name="AppTheme" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#9EDDBB</item>
+        <item name="colorOnPrimary">#102F25</item>
+        <item name="colorSurface">#111B20</item>
+        <item name="colorOnSurface">#F0F5F4</item>
+        <item name="colorOnSurfaceVariant">#B7C8CA</item>
+        <item name="colorOutline">#809397</item>
+        <item name="android:windowBackground">?attr/colorSurface</item>
+        <item name="android:statusBarColor">?attr/colorSurface</item>
+        <item name="android:navigationBarColor">?attr/colorSurface</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 </resources>

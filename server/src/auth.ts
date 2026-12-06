@@ -18,10 +18,10 @@ async function hmacKey(secret: string): Promise<CryptoKey> {
 }
 
 /** 親向けの自前 JWT (HS256)。設計書 3章「自前のトークンを発行」。 */
-export async function issueParentJwt(env: Env, parentId: string, sub: string): Promise<string> {
+export async function issueParentJwt(env: Env, parentId: string, sub: string, pubs: { signPub: string; encPub: string }): Promise<string> {
   const header = b64url(enc.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
   const payload = b64url(
-    enc.encode(JSON.stringify({ pid: parentId, sub, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30 })),
+    enc.encode(JSON.stringify({ pid: parentId, sub, ...pubs, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30 })),
   );
   const sig = await crypto.subtle.sign("HMAC", await hmacKey(requireSecret(env)), enc.encode(`${header}.${payload}`));
   return `${header}.${payload}.${b64url(sig)}`;
@@ -33,7 +33,7 @@ function requireSecret(env: Env): string {
   throw new Error("JWT_SECRET is not configured");
 }
 
-async function verifyParentJwt(env: Env, token: string): Promise<{ pid: string; sub: string } | null> {
+async function verifyParentJwt(env: Env, token: string): Promise<{ pid: string; sub: string; signPub?: string; encPub?: string } | null> {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const ok = await crypto.subtle.verify(
@@ -48,9 +48,11 @@ async function verifyParentJwt(env: Env, token: string): Promise<{ pid: string; 
       pid?: string;
       sub?: string;
       exp?: number;
+      signPub?: string;
+      encPub?: string;
     };
     if (!payload.pid || !payload.sub || !payload.exp || payload.exp * 1000 < Date.now()) return null;
-    return { pid: payload.pid, sub: payload.sub };
+    return { pid: payload.pid, sub: payload.sub, signPub: payload.signPub, encPub: payload.encPub };
   } catch {
     return null;
   }
@@ -58,12 +60,14 @@ async function verifyParentJwt(env: Env, token: string): Promise<{ pid: string; 
 
 /** Google ID トークンを検証して sub を返す。本番の親ログイン用。 */
 export async function verifyGoogleIdToken(env: Env, idToken: string): Promise<{ sub: string; name: string } | null> {
+  const allowed = (env.GOOGLE_CLIENT_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (allowed.length === 0) return null;
   const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
   if (!res.ok) return null;
   const info = (await res.json()) as { sub?: string; aud?: string; name?: string; exp?: string };
-  if (!info.sub) return null;
-  const allowed = (env.GOOGLE_CLIENT_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (allowed.length > 0 && (!info.aud || !allowed.includes(info.aud))) return null;
+  if (!info.sub || !info.aud || !allowed.includes(info.aud)) return null;
+  const subjects = (env.GOOGLE_ALLOWED_SUBJECTS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (subjects.length > 0 && !subjects.includes(info.sub)) return null;
   if (info.exp && Number(info.exp) * 1000 < Date.now()) return null;
   return { sub: `google:${info.sub}`, name: info.name ?? "保護者" };
 }
@@ -79,10 +83,12 @@ export async function authenticate(req: Request, env: Env): Promise<Who | null> 
   if (token.split(".").length === 3) {
     const claims = await verifyParentJwt(env, token);
     if (!claims) return null;
-    const row = await env.DB.prepare("SELECT family_id FROM parent_index WHERE parent_id = ? LIMIT 1")
-      .bind(claims.pid)
-      .first<{ family_id: string }>();
-    return { kind: "parent", id: claims.pid, sub: claims.sub, familyId: row?.family_id ?? null };
+    const row = await env.DB.prepare(
+      "SELECT i.family_id FROM parents p LEFT JOIN parent_index i ON i.parent_id=p.parent_id WHERE p.parent_id=? AND p.oidc_sub=? LIMIT 1",
+    ).bind(claims.pid, claims.sub).first<{ family_id: string | null }>();
+    if (!row) return null;
+    return { kind: "parent", id: claims.pid, sub: claims.sub, familyId: row.family_id,
+      signPub: claims.signPub, encPub: claims.encPub };
   }
 
   const hash = await sha256Hex(token);

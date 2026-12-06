@@ -1,0 +1,35 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.92"
+        android:scaleY="0.92"
+        android:translateY="-1.5">
+        <!-- 時計塔の旗竿と三角旗 -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M53,16.5 L55,16.5 L55,25.5 L53,25.5 Z" />
+        <path
+            android:fillColor="#FFC53D"
+            android:pathData="M55,17 L63.5,19 L55,21 Z" />
+        <!-- 校舎シルエット（中央の時計塔＋左右の校舎棟）。時計と教室の窓は evenOdd で抜く -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M22,82 L22,52 L20.5,52 L44,43.5 L44,33 L41.5,33 L54,24.5 L66.5,33 L64,33 L64,43.5 L87.5,52 L86,52 L86,82 Z M24,82 L84,82 L84,86 L24,86 Z M54,35.4 A4.4,4.4 0 1 0 54,44.2 A4.4,4.4 0 1 0 54,35.4 Z M26.5,57.5 L32.5,57.5 L32.5,64 L26.5,64 Z M35.5,57.5 L41.5,57.5 L41.5,64 L35.5,64 Z M66.5,57.5 L72.5,57.5 L72.5,64 L66.5,64 Z M75.5,57.5 L81.5,57.5 L81.5,64 L75.5,64 Z M26.5,69 L32.5,69 L32.5,75.5 L26.5,75.5 Z M35.5,69 L41.5,69 L41.5,75.5 L35.5,75.5 Z M66.5,69 L72.5,69 L72.5,75.5 L66.5,75.5 Z M75.5,69 L81.5,69 L81.5,75.5 L75.5,75.5 Z" />
+        <!-- 時計の針 -->
+        <path
+            android:pathData="M54,39.8 L54,37.2 M54,39.8 L56,40.8"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="1.2" />
+        <!-- 玄関の扉そのものが大きなハート -->
+        <path
+            android:fillColor="#FF5773"
+            android:pathData="M54,80.8 C53.1,79.8 43.5,72.6 43.5,65.6 C43.5,61.9 46.2,59.2 49.4,59.2 C51.3,59.2 53,60.4 54,62 C55,60.4 56.7,59.2 58.6,59.2 C61.8,59.2 64.5,61.9 64.5,65.6 C64.5,72.6 54.9,79.8 54,80.8 Z" />
+    </group>
+</vector>

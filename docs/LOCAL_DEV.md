@@ -48,7 +48,7 @@ scripts/run-local.sh install   # 権限付与と両アプリ起動まで行い�
 | 対象 | local（開発用に代替） | prod（設計書どおり） |
 |---|---|---|
 | 端末を起こす経路 | FCM が無い代わりに WebSocket 常時接続で起床イベントを受ける（`push/Wakeup.kt`） | FCM 高優先度（子ども）/ FCM + self-managed ConnectionService（親） |
-| 親ログイン | 名前だけの開発ログイン `POST /auth/dev`（`DEV_AUTH=1` のときだけ有効）＋ Google ID トークン貼り付け欄 | Google サインインの ID トークンをサーバーが検証（`/auth/google` 実装済み。画面取得は Credential Manager を接続すること） |
+| 親ログイン | 名前だけの開発ログイン `POST /auth/dev`（`DEV_AUTH=1` のときだけ有効） | Credential Manager で Google ログインし、サーバーが `POST /auth/google` で ID トークンを検証 |
 | TURN | ホスト上の coturn（`LOCAL_TURN_URLS`）。エミュレータ同士は `10.0.2.15` 同士で直接届かないため必須 | Cloudflare Realtime TURN の短期資格情報 |
 | 生存報告の間隔 | 1分（対向確認を速めるため） | 15分 |
 | キオスク制限 | adb 停止・インストール禁止系は付けない（`PolicyManager.LOCAL_SKIPPED`） | 設計書5章の全制限＋ `ADB_ENABLED=0` |
@@ -65,8 +65,8 @@ scripts/run-local.sh install   # 権限付与と両アプリ起動まで行い�
 - ペアリング: 指紋照合＋一時コード MAC を通って子どもが見守り画面へ、親に電池・モードが表示
 - 通話: 子→親（1秒長押し）、親→子とも WebRTC が `CONNECTED`（coturn 中継）、通話タイマー表示、両方向の切断
 - 位置: `adb emu geo fix` の座標が親の地図（OSM）にライブ表示、移動に追従、地図を閉じると子どもの測位が停止し表示も消える
-- 設定: 自動応答 ON（3秒）を送ると子どもが `config v2 applied`、次の着信が無操作で自動応答
-- 不在: 30秒でサーバーが missed にし、子ども画面が「おうちのひとに しらせたよ」に
+- 着信応答: 子ども端末では着信画面の「でる」を押して応答する。
+- 応答なし: 30秒で呼び出しが終了する。残す連絡は保護者がテキストメッセージとして子ども端末へ送れる。
 - バッテリーセーバー: `settings put global low_power 1` をアプリが検知し `low_power 0` を書き戻して解除
 - Device Owner: 捨てAVDで `dpm set-device-owner` → ロックタスク `LOCKED`・ユーザー制限適用・
   HOME/履歴で抜けられない → 署名付き遠隔要求でメンテナンス（解除）→ 端末上の「見守りに戻る」で再ロック →
@@ -90,10 +90,11 @@ python3 scripts/drive_ui.py --device emulator-5556 --long-press-desc "でんわ�
 
 ```sh
 cd server
-npx wrangler d1 create mimamori          # 出た database_id を wrangler.jsonc に記入
-npx wrangler d1 execute mimamori --remote --file=schema/d1.sql
-npx wrangler secret put FCM_SERVICE_ACCOUNT   # Firebase サービスアカウント JSON 全文
+npx wrangler d1 create rakuminimimamori          # 出た database_id を wrangler.jsonc に記入
+npx wrangler d1 execute rakuminimimamori --remote --file=schema/d1.sql
+npx wrangler secret put FCM_SERVICE_ACCOUNT   # FCM 送信用サービスアカウントの鍵 JSON 全文
 npx wrangler secret put FCM_PROJECT_ID
+npx wrangler secret put GOOGLE_CLIENT_IDS    # Google ID トークンに許可する aud (カンマ区切り)
 npx wrangler secret put CF_TURN_KEY_ID        # Realtime TURN キー
 npx wrangler secret put CF_TURN_API_TOKEN
 npx wrangler secret put JWT_SECRET
@@ -101,11 +102,19 @@ npx wrangler secret put JWT_SECRET
 npx wrangler deploy
 ```
 
+- 保護者アプリの Google ログインには、同じ Google Cloud プロジェクトで Android とウェブの OAuth クライアントを設定します。Android クライアントにはパッケージ名 `io.github.yusukeiwaki.rakuminimimamori.parent` と、実際に配布・検証する APK の署名証明書の SHA-1 を登録します（ローカル署名は `./gradlew :parent:signingReport`、Play 配布は Play Console のアプリ署名鍵）。署名が異なるビルドを使う場合は Android クライアントを署名ごとに作成します。
+- ウェブクライアント ID を Worker の `GOOGLE_CLIENT_IDS` に含めます。保護者アプリは `android/gradle.properties` の `googleWebClientId` を使用します。別の Google Cloud プロジェクトで検証する場合は、ビルド時に `-PgoogleWebClientId=<ウェブクライアントID>` で上書きできます。
 - `DEV_AUTH` は本番に絶対に設定しない（未設定なら `/auth/dev` は 404 になります）。
+- FCM HTTP v1 API を有効にし、送信用の専用サービスアカウントに `cloudmessaging.messages.create` だけを含むカスタムロールを付与します。
+- 特定の Google アカウントだけで試す場合は `GOOGLE_ALLOWED_SUBJECTS` に許可する `sub` を設定します（カンマ区切り）。
 - 両アプリの prod flavor の `SERVER_BASE` をデプロイ先 URL に変更し、
   Firebase プロジェクトの `google-services.json` を `android/child/` と `android/parent/` に置いてビルドします。
 - 子ども端末の初期セットアップ（Device Owner 化、`WRITE_SECURE_SETTINGS` 付与、
   バッテリーセーバー無効化、deviceidle 白名单、位置情報 ON）は設計書10章の adb 手順どおりです。
+- 実機検証でキオスク中も USB デバッグを維持する場合は、すでに USB デバッグを有効にした端末に
+  `cd android && ./gradlew :child:assembleProdDebug -PkeepAdbInKiosk=true` で作った APK を入れます。
+  この指定でも Device Owner が許可したロックタスク (`LOCKED`) でホーム・履歴キーは無効になります。
+- 無音で着信動作を試す場合は、子ども用 APK のビルドに `-PquietTest=true` を追加します。
 
 ## 未実施・実機で要確認（設計書11章の PoC 項目）
 
@@ -115,3 +124,9 @@ npx wrangler deploy
 - Durable Object の実配置（apac-ne）と往復時間
 - iPhone の親向け APNs VoIP 送信（実装はあるが資格情報が無く未検証）と iOS 版アプリ自体
 - 音声の主観品質（エミュレータ間の接続成立までは確認。実音声は実機どうしで確認すること）
+
+子ども別管理と追加招待の検証では、Worker をローカルで起動して `cd server && npm test` と
+`node test/guardian-flow.integration.mjs` を実行します。Rakuten Mini の子どもアプリは
+不要な買い物・娯楽・ブラウザー系の Rakuten アプリを非表示にし、ホームと回線管理アプリを保持します。
+Google Play は以前のキオスク設定で非表示だった場合も表示に戻します。アプリ更新は保護者が
+メンテナンスモードに切り替えて行います。

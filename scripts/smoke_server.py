@@ -1,4 +1,4 @@
-import json, urllib.request, uuid, hashlib
+import json, urllib.request, uuid, hashlib, time
 
 B = "http://127.0.0.1:8787"
 def call(method, path, body=None, token=None):
@@ -58,7 +58,7 @@ check("start locate", s==200 and r["sessionId"] and r["leaseSec"]==45, str(r))
 sid = r["sessionId"]
 s, r = call("GET", "/locate/active", token=dtok)
 check("device sees locate", r["locate"]["sessionId"]==sid, str(r))
-s, r = call("POST", f"/locate/{sid}/fix", {"sealedByParent":{pid:"SEALEDLOC"},"measuredAt":123}, dtok)
+s, r = call("POST", f"/locate/{sid}/fix", {"sealedByParent":{pid:"SEALEDLOC"},"measuredAt":int(time.time()*1000)}, dtok)
 check("locate fix lease", s==200 and r["stop"] is False and r["leaseRemainingSec"]>0, str(r))
 s, r = call("POST", f"/locate/{sid}/end", {}, ptok)
 check("locate end", r.get("ok"), str(r))

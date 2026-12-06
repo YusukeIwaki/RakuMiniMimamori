@@ -39,14 +39,14 @@ case "${1:-}" in
     "$ADB" -s "$CHILD" install -r android/child/build/outputs/apk/local/debug/child-local-debug.apk
     "$ADB" -s "$PARENT" install -r android/parent/build/outputs/apk/local/debug/parent-local-debug.apk
     for p in RECORD_AUDIO ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION POST_NOTIFICATIONS WRITE_SECURE_SETTINGS; do
-      "$ADB" -s "$CHILD" shell pm grant jp.example.mimamori android.permission.$p || true
+      "$ADB" -s "$CHILD" shell pm grant io.github.yusukeiwaki.rakuminimimamori android.permission.$p || true
     done
     for p in RECORD_AUDIO CAMERA POST_NOTIFICATIONS; do
-      "$ADB" -s "$PARENT" shell pm grant jp.example.mimamori.parent android.permission.$p || true
+      "$ADB" -s "$PARENT" shell pm grant io.github.yusukeiwaki.rakuminimimamori.parent android.permission.$p || true
     done
     "$ADB" -s "$CHILD" shell settings put secure location_mode 3
-    "$ADB" -s "$CHILD" shell am start -n jp.example.mimamori/.SetupActivity
-    "$ADB" -s "$PARENT" shell am start -n jp.example.mimamori.parent/.MainActivity
+    "$ADB" -s "$CHILD" shell am start -n io.github.yusukeiwaki.rakuminimimamori/.SetupActivity
+    "$ADB" -s "$PARENT" shell am start -n io.github.yusukeiwaki.rakuminimimamori.parent/.MainActivity
     echo "子ども=$CHILD 保護者=$PARENT に入りました"
     ;;
   emu)

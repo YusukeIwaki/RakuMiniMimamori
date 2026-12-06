@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "jp.example.mimamori.shared"
+    namespace = "io.github.yusukeiwaki.rakuminimimamori.shared"
     compileSdk = 35
     defaultConfig {
         minSdk = 28
@@ -20,6 +20,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
-    implementation(libs.stream.webrtc)
+    api(libs.stream.webrtc)
     testImplementation(libs.junit)
+    testImplementation(libs.json)
 }

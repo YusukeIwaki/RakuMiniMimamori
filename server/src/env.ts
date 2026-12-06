@@ -4,6 +4,7 @@ export interface Env {
   JWT_SECRET?: string;
   DEV_AUTH?: string; // "1" のときだけ /auth/dev を許可 (ローカル専用)
   GOOGLE_CLIENT_IDS?: string; // カンマ区切り。Google ID トークンの aud 検証用
+  GOOGLE_ALLOWED_SUBJECTS?: string; // 設定時は指定された Google アカウント (sub) のみ許可
   FCM_SERVICE_ACCOUNT?: string; // サービスアカウント JSON 全文 (secret)
   FCM_PROJECT_ID?: string;
   APNS_KEY?: string; // .p8 の中身 (secret)。iPhone の親がいる場合のみ
@@ -18,7 +19,7 @@ export interface Env {
 }
 
 export type Who =
-  | { kind: "parent"; id: string; sub: string; familyId: string | null }
+  | { kind: "parent"; id: string; sub: string; familyId: string | null; signPub?: string; encPub?: string }
   | { kind: "device"; id: string; familyId: string };
 
 export function json(data: unknown, status = 200): Response {

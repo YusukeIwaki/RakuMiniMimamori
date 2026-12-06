@@ -9,16 +9,21 @@ if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
 
+val keepAdbInKiosk = providers.gradleProperty("keepAdbInKiosk").map(String::toBooleanStrict).orElse(false)
+val quietTest = providers.gradleProperty("quietTest").map(String::toBooleanStrict).orElse(false)
+
 android {
-    namespace = "jp.example.mimamori"
+    namespace = "io.github.yusukeiwaki.rakuminimimamori"
     compileSdk = 35
     defaultConfig {
-        applicationId = "jp.example.mimamori"
+        applicationId = "io.github.yusukeiwaki.rakuminimimamori"
         minSdk = 28
         // 設計書の推奨どおり 28。ストア配布せず adb で入れる前提。
         targetSdk = 28
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("boolean", "KEEP_ADB_IN_KIOSK", keepAdbInKiosk.get().toString())
+        buildConfigField("boolean", "QUIET_TEST", "false")
     }
     flavorDimensions += "env"
     productFlavors {
@@ -27,11 +32,11 @@ android {
             // エミュレータから見た開発ホスト。実機で使う場合は PC の LAN IP に変える。
             buildConfigField("String", "SERVER_BASE", "\"http://10.0.2.2:8787\"")
             buildConfigField("boolean", "LOCAL_DEV", "true")
+            buildConfigField("boolean", "QUIET_TEST", quietTest.get().toString())
         }
         create("prod") {
             dimension = "env"
-            // TODO: デプロイした Worker の URL に差し替える。
-            buildConfigField("String", "SERVER_BASE", "\"https://mimamori.example.workers.dev\"")
+            buildConfigField("String", "SERVER_BASE", "\"https://rakuminimimamori.yusukeiwaki.workers.dev\"")
             buildConfigField("boolean", "LOCAL_DEV", "false")
         }
     }
@@ -56,8 +61,10 @@ dependencies {
     implementation(project(":shared"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
+    implementation(libs.material)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.work.runtime)
     implementation(libs.zxing.core)
     "prodImplementation"(libs.firebase.messaging)
+    testImplementation(libs.junit)
 }

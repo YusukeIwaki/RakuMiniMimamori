@@ -7,15 +7,18 @@ if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
 
+val googleWebClientId = providers.gradleProperty("googleWebClientId").orElse("")
+
 android {
-    namespace = "jp.example.mimamori.parent"
+    namespace = "io.github.yusukeiwaki.rakuminimimamori.parent"
     compileSdk = 35
     defaultConfig {
-        applicationId = "jp.example.mimamori.parent"
-        minSdk = 28
+        applicationId = "io.github.yusukeiwaki.rakuminimimamori.parent"
+        minSdk = 29
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${googleWebClientId.get()}\"")
     }
     flavorDimensions += "env"
     productFlavors {
@@ -26,7 +29,7 @@ android {
         }
         create("prod") {
             dimension = "env"
-            buildConfigField("String", "SERVER_BASE", "\"https://mimamori.example.workers.dev\"")
+            buildConfigField("String", "SERVER_BASE", "\"https://rakuminimimamori.yusukeiwaki.workers.dev\"")
             buildConfigField("boolean", "LOCAL_DEV", "false")
         }
     }
@@ -46,8 +49,13 @@ dependencies {
     implementation(project(":shared"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
+    implementation(libs.androidx.credentials.core)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.google.id)
+    implementation(libs.material)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.zxing.embedded)
     implementation(libs.osmdroid)
     "prodImplementation"(libs.firebase.messaging)
+    testImplementation(libs.junit)
 }

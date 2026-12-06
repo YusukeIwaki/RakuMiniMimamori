@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:gravity="center_horizontal"
+    android:orientation="vertical">
+    <TextView
+        android:id="@+id/map_fix_time"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/map_fix_time_surface"
+        android:includeFontPadding="false"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="7dp"
+        android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
+        android:textColor="#182137" />
+    <View
+        android:layout_width="12dp"
+        android:layout_height="6dp"
+        android:background="@drawable/map_fix_time_pointer"
+        android:importantForAccessibility="no" />
+</LinearLayout>

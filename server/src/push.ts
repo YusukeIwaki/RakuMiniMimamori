@@ -50,11 +50,15 @@ async function googleAccessToken(env: Env): Promise<string | null> {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${encodeURIComponent(jwt)}`,
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      console.warn("FCM OAuth request failed", res.status);
+      return null;
+    }
     const body = (await res.json()) as { access_token: string; expires_in: number };
     cachedGoogleToken = { token: body.access_token, expiresAt: Date.now() + body.expires_in * 1000 };
     return body.access_token;
   } catch {
+    console.warn("FCM OAuth token creation failed");
     return null;
   }
 }
@@ -63,11 +67,12 @@ export async function sendFcm(env: Env, token: string, data: Record<string, stri
   const accessToken = await googleAccessToken(env);
   const projectId = env.FCM_PROJECT_ID;
   if (!accessToken || !projectId) return; // 資格情報なし (ローカル) では送らない
-  await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
+  const response = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
     method: "POST",
     headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ message: { token, data, android: { priority: "HIGH", ttl: "30s" } } }),
   });
+  if (!response.ok) console.warn("FCM send failed", data.type, response.status);
 }
 
 async function apnsJwt(env: Env): Promise<string | null> {
