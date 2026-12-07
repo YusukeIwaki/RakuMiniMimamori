@@ -363,12 +363,13 @@ class ChildSession(private val context: Context) : SignalingClient.Listener {
     suspend fun heartbeat() {
         if (!isPaired) return
         pendingLocations.withLock { retainRecentPendingLocations() }
-        val appliedVersion = config.version
+        val applied = config
         val body = JSONObject()
             .put("battery", batteryPercent(appCtx))
             .put("powerSave", appCtx.getSystemService(PowerManager::class.java)?.isPowerSaveMode ?: false)
             .put("mode", mode().name.lowercase())
-            .put("appliedConfigVersion", appliedVersion)
+            .put("appliedConfigVersion", applied.version)
+            .put("schoolLocked", applied.schoolLocked == true)
             .put("ringerMode", currentRingerMode())
         lastFix()?.let { fix ->
             sealForParents("location.fix", "last", fix.toJson())?.let { sealed ->
@@ -404,23 +405,30 @@ class ChildSession(private val context: Context) : SignalingClient.Listener {
 
     suspend fun refreshConfig() = configUpdates.withLock {
         val remote = api.getConfig().optJSONObject("config") ?: return@withLock
+        val current = config
+        val version = remote.getInt("version")
+        if (version < current.version) return@withLock
         val sealed = remote.getString("sealedConfig")
         if (sealed.isEmpty()) {
-            config = DeviceConfig(remote.getInt("version"))
-            store.put("device_config", config.toJson().toString())
+            val applied = DeviceConfig(version, schoolLocked = current.schoolLocked)
+            store.put("device_config", applied.toJson().toString())
+            config = applied
             return@withLock
         }
         // 設定は版番号の前進で再送を防ぐため、ここでは署名検証のみ (再取得で同じ封緘を開くため)
         val opened = SealedEnvelope.openSigned(identity, sealed, "config", trusted::signPubOf, ReplayGuard(Long.MAX_VALUE / 2))
         require(permittedGuardian(opened.fromId)) { "この端末の保護者ではありません" }
         val fresh = DeviceConfig.fromJson(opened.body)
-        if (fresh.version <= config.version) return@withLock
+        require(fresh.version == version) { "設定の版が一致しません" }
+        // 旧アプリが同じ版を保存済みでも、新しい設定項目は取り込む。
+        if (fresh.version == current.version && (current.schoolLocked != null || fresh.schoolLocked == null)) return@withLock
+        val applied = fresh.copy(schoolLocked = fresh.schoolLocked ?: current.schoolLocked)
         fresh.ringerMode?.let(::applyRingerMode)
-        config = fresh
-        store.put("device_config", fresh.toJson().toString())
+        store.put("device_config", applied.toJson().toString())
+        config = applied
         Log.i(TAG, "config v${fresh.version} applied")
         notifyUi("config-updated")
-        if (fresh.ringerMode != null) scope.launch { runCatching { heartbeat() } }
+        scope.launch { runCatching { heartbeat() } }
     }
 
     private fun currentRingerMode(): String? = when (appCtx.getSystemService(AudioManager::class.java)?.ringerMode) {
@@ -480,6 +488,7 @@ class ChildSession(private val context: Context) : SignalingClient.Listener {
     fun callParent(parentId: String) {
         val member = trusted.get(parentId) ?: return
         scope.launch {
+            if (config.schoolLocked == true) return@launch
             try {
                 engine.startCall(member)
             } catch (cancelled: CancellationException) {

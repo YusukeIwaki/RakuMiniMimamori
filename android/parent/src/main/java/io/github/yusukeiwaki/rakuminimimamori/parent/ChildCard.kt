@@ -87,6 +87,20 @@ internal fun LinearLayout.childCard(
             }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(context, 6) })
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(context, 4) })
         label("最終更新 $seen").gravity = Gravity.CENTER
+        val schoolLocked = status?.schoolLocked
+        val (lockLabel, lockIcon) = when (schoolLocked) {
+            true -> "学校用ロック中" to R.drawable.ic_school_lock_closed
+            false -> "学校用ロック解除中" to R.drawable.ic_school_lock_open
+            null -> "学校用ロック状態 未確認" to 0
+        }
+        label(lockLabel).apply {
+            layoutParams.width = LinearLayout.LayoutParams.WRAP_CONTENT
+            gravity = Gravity.CENTER
+            if (schoolLocked == false) setTypeface(typeface, Typeface.BOLD)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(lockIcon, 0, 0, 0)
+            compoundDrawablePadding = dp(context, 6)
+            compoundDrawableTintList = ColorStateList.valueOf(if (schoolLocked == true) accent else currentTextColor)
+        }
         val actions = LinearLayout(context)
         with(actions) {
             button("位置情報", R.style.ParentTonalButton, openMap).apply {

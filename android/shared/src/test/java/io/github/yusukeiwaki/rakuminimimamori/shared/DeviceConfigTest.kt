@@ -32,4 +32,13 @@ class DeviceConfigTest {
         }
         assertEquals(null, DeviceConfig.fromJson(JSONObject().put("ringerMode", "maximum")).ringerMode)
     }
+
+    @Test fun schoolLockDistinguishesExplicitUnlockFromLegacyConfig() {
+        assertEquals(null, DeviceConfig.fromJson(JSONObject()).schoolLocked)
+        assertEquals(null, DeviceConfig.fromJson(JSONObject().put("schoolLocked", "false")).schoolLocked)
+        for (locked in listOf(false, true)) {
+            val config = DeviceConfig(schoolLocked = locked)
+            assertEquals(config, DeviceConfig.fromJson(config.toJson()))
+        }
+    }
 }

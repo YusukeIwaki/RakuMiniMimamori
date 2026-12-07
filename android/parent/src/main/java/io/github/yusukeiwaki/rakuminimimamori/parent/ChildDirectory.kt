@@ -2,7 +2,13 @@ package io.github.yusukeiwaki.rakuminimimamori.parent
 
 import java.util.concurrent.ConcurrentHashMap
 
-internal data class ChildStatus(val battery: Int?, val powerSave: Boolean, val mode: String?, val lastSeen: Long)
+internal data class ChildStatus(
+    val battery: Int?,
+    val powerSave: Boolean,
+    val mode: String?,
+    val lastSeen: Long,
+    val schoolLocked: Boolean? = null,
+)
 
 internal class ChildDirectory {
     private val statuses = ConcurrentHashMap<String, ChildStatus>()

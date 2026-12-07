@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -36,6 +37,7 @@ class KioskActivity : AppCompatActivity() {
     private lateinit var locatingView: TextView
     private lateinit var messageView: TextView
     private lateinit var contacts: GuardianContacts
+    private lateinit var readMessageButton: MaterialButton
     private var inviteSheet: GuardianInviteSheet? = null
     private var displayedInvite: Pair<String, GuardianInviteStage>? = null
     private var inviteInteractive = false
@@ -60,13 +62,14 @@ class KioskActivity : AppCompatActivity() {
             spacer(16)
             contacts = GuardianContacts(context)
             addView(contacts, LinearLayout.LayoutParams(-1, -2))
+            readMessageButton = inviteButton("メッセージを読む")
             spacer(12)
             messageView = centered("", 16f, ChildUi.homeText).apply {
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             }
         })
-        rebuildParentButtons()
         session.addUiListener(uiListener)
+        rebuildParentButtons()
     }
 
     override fun onStart() {
@@ -209,6 +212,16 @@ class KioskActivity : AppCompatActivity() {
     private fun rebuildParentButtons() {
         val guardians = session.orderedParents()
         val unreadIds = guardians.mapNotNull { it.id.takeIf { id -> session.guardianInbox.messageFrom(id) != null } }.toSet()
+        val schoolLocked = session.config.schoolLocked == true
+        val unreadParentId = unreadIds.firstOrNull()
+        readMessageButton.visibility = if (schoolLocked && unreadParentId != null) View.VISIBLE else View.GONE
+        readMessageButton.setOnClickListener { unreadParentId?.let(::openGuardianMessage) }
+        contacts.visibility = if (schoolLocked) View.GONE else View.VISIBLE
+        if (schoolLocked) {
+            contacts.removeAllViews()
+            messageView.text = ""
+            return
+        }
         val call: (MemberKeys) -> Unit = { parent ->
             messageView.text = "${parent.name} を よんでいるよ…"
             session.callParent(parent.id)

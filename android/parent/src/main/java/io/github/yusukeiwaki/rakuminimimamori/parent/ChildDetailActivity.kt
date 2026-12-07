@@ -43,6 +43,9 @@ class ChildDetailActivity : AppCompatActivity() {
         if (event == "family-synced" || event == "avatars-updated") runOnUiThread {
             if (!isDestroyed) updateChild()
         }
+        if (event == "device-state") runOnUiThread {
+            if (!isDestroyed) updateChild(refreshGuardians = false)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,6 +65,11 @@ class ChildDetailActivity : AppCompatActivity() {
             addView(profileHost, LinearLayout.LayoutParams(-1, -2))
             button("テキストメッセージを送る", R.style.ParentTonalButton) {
                 showGuardianMessageDialog(childName) { session.leaveMessage(deviceId, it) }
+            }
+            card("学校用ロック") {
+                val response = status()
+                button("学校用ロックにする", R.style.ParentTonalButton) { setSchoolLock(response, locked = true) }
+                button("学校用ロックを解除する", R.style.ParentTonalButton) { setSchoolLock(response, locked = false) }
             }
             card("音量設定") {
                 val response = status()
@@ -116,7 +124,14 @@ class ChildDetailActivity : AppCompatActivity() {
         updateChild()
     }
 
-    private fun updateChild() {
+    override fun onResume() {
+        super.onResume()
+        if (!isFinishing) lifecycleScope.launch {
+            runCatching { session.refreshDeviceState(deviceId) }
+        }
+    }
+
+    private fun updateChild(refreshGuardians: Boolean = true) {
         val child = session.devices().firstOrNull { it.id == deviceId }
         if (child == null) {
             finish()
@@ -133,6 +148,7 @@ class ChildDetailActivity : AppCompatActivity() {
             editName = { editChildName(child.name) },
         )
         updateToolbarTitle()
+        if (!refreshGuardians) return
         guardianList.showGuardians(session.guardians(deviceId), session::avatarFor)
         lifecycleScope.launch {
             try {
@@ -160,6 +176,12 @@ class ChildDetailActivity : AppCompatActivity() {
             val current = session.refreshConfig(deviceId)
             val saved = session.pushConfig(deviceId, current.copy(ringerMode = mode))
             response.text = session.awaitRingerMode(deviceId, saved.version, mode)
+        }
+    }
+
+    private fun setSchoolLock(response: TextView, locked: Boolean) {
+        operation(response, "要求を送信しました") {
+            response.text = session.setSchoolLock(deviceId, locked)
         }
     }
 

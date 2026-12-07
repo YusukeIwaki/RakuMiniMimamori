@@ -90,16 +90,19 @@ class TrustedMembers(private val store: IdentityStore) {
 data class DeviceConfig(
     val version: Int = 0,
     val ringerMode: RingerMode? = null,
+    val schoolLocked: Boolean? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("version", version)
         .put("ringerMode", ringerMode?.wireValue)
+        .put("schoolLocked", schoolLocked)
 
     companion object {
         fun fromJson(json: JSONObject): DeviceConfig {
             return DeviceConfig(
                 version = json.optInt("version"),
                 ringerMode = RingerMode.fromWire(json.optString("ringerMode")),
+                schoolLocked = json.opt("schoolLocked") as? Boolean,
             )
         }
     }

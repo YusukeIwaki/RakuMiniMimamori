@@ -89,6 +89,8 @@ export class FamilyHub extends DurableObject<Env> {
         mode TEXT, last_seen INTEGER, silent_notified_at INTEGER);
       CREATE TABLE IF NOT EXISTS device_ringer_state (device_id TEXT PRIMARY KEY, ringer_mode TEXT NOT NULL,
         applied_config_version INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS device_school_lock_state (device_id TEXT PRIMARY KEY, school_locked INTEGER NOT NULL,
+        school_lock_config_version INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS device_config (device_id TEXT PRIMARY KEY, sealed_config TEXT NOT NULL, version INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, caller TEXT NOT NULL, callee TEXT NOT NULL,
         state TEXT NOT NULL, created_at INTEGER NOT NULL, answered_at INTEGER, ended_at INTEGER, sealed_offer TEXT);
@@ -313,7 +315,7 @@ export class FamilyHub extends DurableObject<Env> {
         this.sql.exec("DELETE FROM device_command_authors WHERE device_id=? AND command='maintenance'", deviceId);
       }
       if (plan.removeDevice) {
-        for (const table of ["device_state", "device_ringer_state", "device_config", "config_mirrors", "locations", "locate_sessions", "guardian_messages", "guardian_invites", "maintenance", "device_command_authors"]) {
+        for (const table of ["device_state", "device_ringer_state", "device_school_lock_state", "device_config", "config_mirrors", "locations", "locate_sessions", "guardian_messages", "guardian_invites", "maintenance", "device_command_authors"]) {
           this.sql.exec(`DELETE FROM ${table} WHERE device_id=?`, deviceId);
         }
         this.sql.exec("DELETE FROM calls WHERE caller=? OR callee=?", deviceId, deviceId);
@@ -893,7 +895,7 @@ export class FamilyHub extends DurableObject<Env> {
 
   async heartbeat(deviceId: string, body: {
     battery?: number; powerSave?: boolean; mode?: string;
-    ringerMode?: string; appliedConfigVersion?: number;
+    ringerMode?: string; schoolLocked?: boolean; appliedConfigVersion?: number;
     lastFixSealedByParent?: Record<string, string>; lastFixMeasuredAt?: number;
   }) {
     if (!this.isMember(deviceId)) return { ok: false };
@@ -907,14 +909,23 @@ export class FamilyHub extends DurableObject<Env> {
       this.saveLocation(deviceId, "last", body.lastFixMeasuredAt, body.lastFixSealedByParent);
     }
     const configVersion = body.appliedConfigVersion;
-    if (typeof configVersion === "number" && Number.isSafeInteger(configVersion) && configVersion >= 0 &&
-      (body.ringerMode === "normal" || body.ringerMode === "vibrate" || body.ringerMode === "silent")) {
-      this.sql.exec(
-        "INSERT INTO device_ringer_state (device_id, ringer_mode, applied_config_version) VALUES (?, ?, ?) " +
-          "ON CONFLICT(device_id) DO UPDATE SET ringer_mode=excluded.ringer_mode, applied_config_version=excluded.applied_config_version " +
-          "WHERE excluded.applied_config_version >= device_ringer_state.applied_config_version",
-        deviceId, body.ringerMode, configVersion,
-      );
+    if (typeof configVersion === "number" && Number.isSafeInteger(configVersion) && configVersion >= 0) {
+      if (body.ringerMode === "normal" || body.ringerMode === "vibrate" || body.ringerMode === "silent") {
+        this.sql.exec(
+          "INSERT INTO device_ringer_state (device_id, ringer_mode, applied_config_version) VALUES (?, ?, ?) " +
+            "ON CONFLICT(device_id) DO UPDATE SET ringer_mode=excluded.ringer_mode, applied_config_version=excluded.applied_config_version " +
+            "WHERE excluded.applied_config_version >= device_ringer_state.applied_config_version",
+          deviceId, body.ringerMode, configVersion,
+        );
+      }
+      if (typeof body.schoolLocked === "boolean") {
+        this.sql.exec(
+          "INSERT INTO device_school_lock_state (device_id, school_locked, school_lock_config_version) VALUES (?, ?, ?) " +
+            "ON CONFLICT(device_id) DO UPDATE SET school_locked=excluded.school_locked, school_lock_config_version=excluded.school_lock_config_version " +
+            "WHERE excluded.school_lock_config_version >= device_school_lock_state.school_lock_config_version",
+          deviceId, body.schoolLocked ? 1 : 0, configVersion,
+        );
+      }
     }
     const state = await this.getDeviceState(deviceId);
     for (const pid of await this.guardianIdsFor(deviceId)) this.sendToMember(pid, { type: "device.state", state });
@@ -937,13 +948,17 @@ export class FamilyHub extends DurableObject<Env> {
     const row = [...this.sql.exec<{
       battery: number | null; power_save: number; mode: string | null; last_seen: number | null;
       ringer_mode: string | null; applied_config_version: number | null;
+      school_locked: number | null; school_lock_config_version: number | null;
     }>(
-      "SELECT battery, power_save, mode, last_seen, ringer_mode, applied_config_version FROM device_state " +
-        "LEFT JOIN device_ringer_state USING(device_id) WHERE device_state.device_id = ?", deviceId,
+      "SELECT battery, power_save, mode, last_seen, ringer_mode, applied_config_version, school_locked, school_lock_config_version FROM device_state " +
+        "LEFT JOIN device_ringer_state USING(device_id) LEFT JOIN device_school_lock_state USING(device_id) " +
+        "WHERE device_state.device_id = ?", deviceId,
     )][0];
     if (!row) return null;
     return { deviceId, battery: row.battery, powerSave: !!row.power_save, mode: row.mode, lastSeen: row.last_seen,
-      ringerMode: row.ringer_mode, appliedConfigVersion: row.applied_config_version };
+      ringerMode: row.ringer_mode, appliedConfigVersion: row.applied_config_version,
+      schoolLocked: row.school_locked === null ? null : row.school_locked === 1,
+      schoolLockConfigVersion: row.school_lock_config_version };
   }
 
   private commandAuthor(deviceId: string, command: string): string | undefined {

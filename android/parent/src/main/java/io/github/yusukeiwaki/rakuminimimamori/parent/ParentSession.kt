@@ -589,7 +589,11 @@ class ParentSession(context: Context) : SignalingClient.Listener {
         val remote = state.optJSONObject("config") ?: return currentConfig(deviceId)
         val sealed = remote.optString("sealedForParent")
         val local = currentConfig(deviceId)
-        if (sealed.isEmpty()) return local.copy(version = remote.getInt("version"))
+        if (sealed.isEmpty()) {
+            val version = remote.getInt("version")
+            // 他の保護者の更新でミラーを取得できない場合は、端末上の状態を引き継ぐ。
+            return local.copy(version = version, schoolLocked = local.schoolLocked.takeIf { local.version == version })
+        }
         val opened = SealedEnvelope.openSigned(identity, sealed, "config.mirror", trusted::signPubOf, ReplayGuard(Long.MAX_VALUE / 2))
         require(opened.body.getString("deviceId") == deviceId) { "設定の端末が一致しません" }
         val config = DeviceConfig.fromJson(opened.body)
@@ -615,13 +619,8 @@ class ParentSession(context: Context) : SignalingClient.Listener {
     }
 
     suspend fun awaitRingerMode(deviceId: String, version: Int, mode: RingerMode): String {
-        val applied = withTimeoutOrNull(18_000) {
-            var state = api.deviceState(deviceId).optJSONObject("state")
-            while ((state?.optInt("appliedConfigVersion", -1) ?: -1) < version) {
-                delay(1_500)
-                state = api.deviceState(deviceId).optJSONObject("state")
-            }
-            state?.optString("ringerMode") == mode.wireValue
+        val applied = awaitDeviceConfig(deviceId, version, "appliedConfigVersion")?.let {
+            it.optString("ringerMode") == mode.wireValue
         }
         return when (applied) {
             true -> if (mode == RingerMode.VIBRATE) "マナーモードになりました" else "通常モードに戻りました"
@@ -629,6 +628,27 @@ class ParentSession(context: Context) : SignalingClient.Listener {
             null -> "要求を送信しました。端末の応答を確認できませんでした"
         }
     }
+
+    suspend fun setSchoolLock(deviceId: String, locked: Boolean): String {
+        val saved = pushConfig(deviceId, refreshConfig(deviceId).copy(schoolLocked = locked))
+        val state = awaitDeviceConfig(deviceId, saved.version, "schoolLockConfigVersion")
+        return when {
+            state == null -> "要求を送信しました。端末の反映を確認できませんでした"
+            state.opt("schoolLocked") != locked -> "端末で学校用ロックを切り替えられませんでした"
+            locked -> "学校用ロックに切り替わりました"
+            else -> "学校用ロックを解除しました"
+        }
+    }
+
+    private suspend fun awaitDeviceConfig(deviceId: String, version: Int, versionField: String): JSONObject? =
+        withTimeoutOrNull(18_000) {
+            var state = api.deviceState(deviceId).optJSONObject("state")
+            while ((state?.optInt(versionField, -1) ?: -1) < version) {
+                delay(1_500)
+                state = api.deviceState(deviceId).optJSONObject("state")
+            }
+            state?.also { updateDeviceState(deviceId, it) }
+        }
 
     suspend fun requestMaintenance(deviceId: String, start: Boolean, minutes: Int) {
         val me = myId ?: error("ログインが必要です")
@@ -722,6 +742,7 @@ class ParentSession(context: Context) : SignalingClient.Listener {
         val status = ChildStatus(
             state.optInt("battery", -1).takeIf { it >= 0 }, state.optBoolean("powerSave"),
             state.optString("mode").takeIf { it.isNotEmpty() }, state.optLong("lastSeen"),
+            schoolLocked = state.opt("schoolLocked") as? Boolean,
         )
         if (!directory.update(deviceId, status)) return
         val battery = status.battery

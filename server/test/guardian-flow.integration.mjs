@@ -205,18 +205,27 @@ try {
 }
 console.log("PASS avatar permissions, scoped relay, and no payload replay on reconnect");
 
+const statePath = "/device-state?deviceId=" + first.deviceId;
+assert.equal((await api("GET", statePath, undefined, guest.token)).state.schoolLocked, null);
 await api("POST", "/heartbeat", {
-  battery: 80, mode: "kiosk", ringerMode: "vibrate", appliedConfigVersion: 2,
+  battery: 80, mode: "kiosk", ringerMode: "vibrate", appliedConfigVersion: 2, schoolLocked: true,
 }, first.deviceToken);
 await api("POST", "/heartbeat", {
-  battery: 80, mode: "kiosk", ringerMode: "normal", appliedConfigVersion: 1,
+  battery: 80, mode: "kiosk", ringerMode: "normal", appliedConfigVersion: 1, schoolLocked: false,
 }, first.deviceToken);
 await api("POST", "/heartbeat", { battery: 80, mode: "kiosk" }, first.deviceToken);
-const reported = (await api("GET", "/device-state?deviceId=" + first.deviceId, undefined, guest.token)).state;
+const reported = (await api("GET", statePath, undefined, guest.token)).state;
 assert.equal(reported.ringerMode, "vibrate");
 assert.equal(reported.appliedConfigVersion, 2);
-await api("GET", "/device-state?deviceId=" + first.deviceId, undefined, stranger.token, 409);
-console.log("PASS ringer mode reports are scoped and older or legacy heartbeats preserve the latest result");
+assert.equal(reported.schoolLocked, true);
+assert.equal(reported.schoolLockConfigVersion, 2);
+await api("POST", "/heartbeat", { schoolLocked: false, appliedConfigVersion: 3 }, first.deviceToken);
+const unlocked = (await api("GET", statePath, undefined, guest.token)).state;
+assert.equal(unlocked.schoolLocked, false);
+assert.equal(unlocked.schoolLockConfigVersion, 3);
+assert.equal(unlocked.ringerMode, "vibrate");
+await api("GET", statePath, undefined, stranger.token, 409);
+console.log("PASS device settings reports are scoped and older or legacy heartbeats preserve the latest result");
 
 const note1 = { deviceId: first.deviceId, id: randomUUID(), sealed: "FIRST_SEALED" };
 const note2 = { ...note1, id: randomUUID(), sealed: "SECOND_SEALED" };
