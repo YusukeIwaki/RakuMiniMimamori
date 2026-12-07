@@ -47,7 +47,7 @@ class SetupActivity : AppCompatActivity() {
             startForegroundAndKiosk()
             return
         }
-        setContentView(Ui.scrollRoot(this) {
+        setContentView(ChildUi.screen(this, ChildUi.homeBackground) {
             title("ペアリング")
             label("保護者アプリでこの QR を読み取ってください。")
             val nameInput = input("子どもの名前 (例: たろう)").apply { setText(session.deviceName()) }
