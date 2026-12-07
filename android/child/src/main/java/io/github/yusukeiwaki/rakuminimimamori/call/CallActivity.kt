@@ -165,7 +165,7 @@ class CallActivity : AppCompatActivity() {
                 stateView.text = "おはなしできるよ"
                 syncProximity()
             }
-            event.startsWith("call-ended") || event == "call-missed" || event == "call-exhausted" -> finishCall()
+            event.startsWith("call-ended") || event == "call-missed" -> finishCall()
             event.startsWith("call-error:") -> stateView.text = "つながりません"
         }
     }

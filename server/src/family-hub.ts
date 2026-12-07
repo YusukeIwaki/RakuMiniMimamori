@@ -1238,7 +1238,7 @@ export class FamilyHub extends DurableObject<Env> {
   async alarm() {
     const now = Date.now();
     this.pruneLocations(now);
-    // 30秒応答なし -> missed。発信側は次の親へ自動で掛け直す (端末側の責務)。
+    // 30秒応答なし -> missed。
     const expired = [...this.sql.exec<CallRow>("SELECT * FROM calls WHERE state = 'ringing' AND created_at < ?", now - RING_TIMEOUT_MS)];
     for (const c of expired) {
       this.sql.exec("UPDATE calls SET state = 'ended', ended_at = ?, sealed_offer = NULL WHERE id = ?", now, c.id);

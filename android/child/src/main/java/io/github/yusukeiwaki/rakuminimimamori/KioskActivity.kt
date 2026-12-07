@@ -244,7 +244,7 @@ class KioskActivity : AppCompatActivity() {
                 showGuardianInvite()
                 runInvitePolling()
             }
-            event == "call-exhausted" || event.startsWith("call-ended") -> messageView.text = ""
+            event.startsWith("call-ended") -> messageView.text = ""
             event.startsWith("call-error:") -> messageView.text = "つながりません (${event.removePrefix("call-error:")})"
             event == "call-ended:ice-failed" -> messageView.text = "つながりません"
             event == "members-updated" || event == "avatars-updated" || event == "config-updated" || event == "guardian-messages" -> rebuildParentButtons()

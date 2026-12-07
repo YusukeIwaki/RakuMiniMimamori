@@ -105,9 +105,6 @@ class ChildSession(private val context: Context) : SignalingClient.Listener {
     @Volatile var lastHeartbeatOkAt: Long = 0; private set
     @Volatile private var liveSession: LiveLocationSession? = null
     private var persistentSignalingWanted = false
-    private var callChain: List<MemberKeys> = emptyList()
-    private var callChainIndex = 0
-    private var callConnectedOnce = false
 
     private val uiListeners = CopyOnWriteArrayList<(String) -> Unit>()
     internal val guardianInbox = GuardianInbox(api, store, identity, deviceId, trusted::signPubOf, ::permittedGuardian) {
@@ -123,14 +120,8 @@ class ChildSession(private val context: Context) : SignalingClient.Listener {
         object : CallEngine.Listener {
             override fun onIncomingCall(fromId: String, callId: String) = this@ChildSession.onIncomingCall(fromId, callId)
             override fun onOutgoingRinging(toId: String, callId: String) = showCallScreen(toId, outgoing = true)
-            override fun onConnected(callId: String) {
-                callConnectedOnce = true
-                notifyUi("call-connected")
-            }
-            override fun onEnded(callId: String?, reason: String) {
-                notifyUi("call-ended:$reason")
-                maybeCallNextParent(reason)
-            }
+            override fun onConnected(callId: String) = notifyUi("call-connected")
+            override fun onEnded(callId: String?, reason: String) = notifyUi("call-ended:$reason")
             override fun onControl(message: JSONObject) = notifyUi("call-control")
             override fun onLocalCameraChanged() = notifyUi("call-camera")
             override fun onError(message: String) = notifyUi("call-error:$message")
@@ -486,46 +477,17 @@ class ChildSession(private val context: Context) : SignalingClient.Listener {
 
     // ---------- 通話 ----------
 
-    /** 親ボタンの発信。設定の並び順に、全員出なければ次の親へ自動で掛ける (設計書 6章)。 */
-    fun callParentsInOrder() {
-        val ordered = orderedParents()
-        if (ordered.isEmpty()) { notifyUi("call-error:親が登録されていません"); return }
-        callChain = ordered
-        callChainIndex = 0
-        callConnectedOnce = false
-        startCallTo(ordered[0])
-    }
-
     fun callParent(parentId: String) {
         val member = trusted.get(parentId) ?: return
-        callChain = orderedParents().dropWhile { it.id != parentId }.ifEmpty { listOf(member) }
-        callChainIndex = 0
-        callConnectedOnce = false
-        startCallTo(member)
-    }
-
-    private fun startCallTo(member: MemberKeys) {
         scope.launch {
             try {
                 engine.startCall(member)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 Log.w(TAG, "call failed: ${e.message}")
                 notifyUi("call-error:${e.message}")
-                maybeCallNextParent("failed")
             }
-        }
-    }
-
-    private fun maybeCallNextParent(reason: String) {
-        if (callConnectedOnce || callChain.isEmpty()) return
-        if (reason in setOf("local-ended", "rejected-locally")) { callChain = emptyList(); return }
-        val next = callChain.getOrNull(++callChainIndex)
-        if (next == null) {
-            callChain = emptyList()
-            notifyUi("call-exhausted")
-        } else {
-            Log.i(TAG, "trying next parent: ${next.name}")
-            startCallTo(next)
         }
     }
 
