@@ -148,6 +148,7 @@ class ParentSession(context: Context) : SignalingClient.Listener {
             }
             override fun onControl(message: JSONObject) = notifyUi("call-control")
             override fun onRemoteVideo(visible: Boolean) = notifyUi("call-video:$visible")
+            override fun onIncomingPreview(callId: String) = notifyUi("call-preview:$callId")
             override fun onError(message: String) = notifyUi("call-error:$message")
         },
         installGate = (context.applicationContext as ParentApp).ota.callGate,

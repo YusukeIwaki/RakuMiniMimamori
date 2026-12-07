@@ -170,8 +170,12 @@ class ApiClient(val baseUrl: String, private val tokenProvider: () -> String?) {
     suspend fun registerPushToken(platform: String, token: String): JSONObject =
         request("POST", "/push-token", JSONObject().put("platform", platform).put("token", token))
 
-    suspend fun createCall(to: String, sealedOffer: String): String =
-        request("POST", "/calls", JSONObject().put("to", to).put("sealedOffer", sealedOffer)).getString("callId")
+    data class CreatedCall(val id: String, val parallel: Boolean)
+
+    suspend fun createCall(to: String, sealedOffer: String): CreatedCall {
+        val response = request("POST", "/calls", JSONObject().put("to", to).put("sealedOffer", sealedOffer))
+        return CreatedCall(response.getString("callId"), response.optBoolean("parallel"))
+    }
 
     suspend fun callState(callId: String): String = request("GET", "/calls/$callId").getString("state")
 

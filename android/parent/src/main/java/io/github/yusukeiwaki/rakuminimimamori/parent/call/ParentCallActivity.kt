@@ -11,6 +11,7 @@ import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import io.github.yusukeiwaki.rakuminimimamori.shared.CallAudioRoute
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
@@ -37,6 +38,7 @@ class ParentCallActivity : AppCompatActivity() {
     private var muted = false
     private var callAudioActive = false
     private lateinit var videoRenderer: SurfaceViewRenderer
+    private lateinit var previewImage: ImageView
     private val hasFrame = AtomicBoolean()
     @Volatile private var showVideo = false
     private val videoSink = VideoSink { frame ->
@@ -57,6 +59,7 @@ class ParentCallActivity : AppCompatActivity() {
         override fun run() {
             val started = ParentApp.sessionOf(this@ParentCallActivity).engine.connectedAtMs
             if (started > 0) screen.showSeconds((System.currentTimeMillis() - started).coerceAtLeast(0) / 1_000)
+            if (previewImage.visibility == View.VISIBLE && session.engine.incomingPreview(callId) == null) refreshPreview()
             handler.postDelayed(this, 1_000)
         }
     }
@@ -109,6 +112,12 @@ class ParentCallActivity : AppCompatActivity() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         root.addView(videoRenderer, FrameLayout.LayoutParams(-1, -1))
+        previewImage = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            visibility = View.GONE
+        }
+        root.addView(previewImage, FrameLayout.LayoutParams(-1, -1))
         val statusBarBackdrop = View(this).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -148,6 +157,7 @@ class ParentCallActivity : AppCompatActivity() {
         if (phase == ParentCallPhase.ENDED) return
         when {
             event.startsWith("call-video:") -> setVideoVisible(event.endsWith(":true"))
+            event == "call-preview:$callId" -> refreshPreview()
             event == "call-audio-route" -> updateAudioControls()
             event == "call-answering:$callId" -> showPhase(ParentCallPhase.CONNECTING, "接続中…")
             event == "call-connected:$callId" -> {
@@ -189,6 +199,19 @@ class ParentCallActivity : AppCompatActivity() {
         phase = next
         blockIncomingBack.isEnabled = next == ParentCallPhase.INCOMING
         screen.showPhase(next, label)
+        refreshPreview()
+    }
+
+    private fun refreshPreview() {
+        val bitmap = if (phase == ParentCallPhase.INCOMING) session.engine.incomingPreview(callId) else null
+        val visible = bitmap != null
+        val wasVisible = previewImage.visibility == View.VISIBLE
+        if (!visible && !wasVisible) return
+        previewImage.setImageBitmap(bitmap)
+        if (visible != wasVisible) {
+            previewImage.visibility = if (visible) View.VISIBLE else View.GONE
+            screen.showVideo(active = visible || hasFrame.get())
+        }
     }
 
     private fun enterCallAudioMode() {
@@ -227,7 +250,7 @@ class ParentCallActivity : AppCompatActivity() {
         if (!visible) {
             hasFrame.set(false)
             videoRenderer.clearImage()
-            screen.showVideo(active = false)
+            screen.showVideo(active = previewImage.visibility == View.VISIBLE)
         }
     }
 

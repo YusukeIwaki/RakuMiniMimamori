@@ -59,6 +59,8 @@ interface GuardianClaim {
 }
 
 const RING_TIMEOUT_MS = 30_000;
+const PREVIEW_FRAME_MAX_LENGTH = 96_000;
+const PREVIEW_FRAME_MIN_INTERVAL_MS = 750;
 const LEASE_MS = 45_000;
 const LOCATE_HARD_MS = 10 * 60_000;
 const SILENT_MS = 60 * 60_000;
@@ -70,6 +72,7 @@ const SILENT_MS = 60 * 60_000;
  */
 export class FamilyHub extends DurableObject<Env> {
   private sql: SqlStorage;
+  private lastPreviewFrame = new WeakMap<WebSocket, { callId: string; at: number }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -815,7 +818,7 @@ export class FamilyHub extends DurableObject<Env> {
       { type: "call.offer", callId, from, sealed: body.sealedOffer, parallel },
       { type: "incoming_call", callId, callerId: from }, only);
     await this.scheduleNextAlarm();
-    return { callId };
+    return { callId, parallel };
   }
 
   private getCall(id: string): CallRow | null {
@@ -832,6 +835,19 @@ export class FamilyHub extends DurableObject<Env> {
     return !!installationId && this.sql.exec(
       "SELECT 1 FROM call_dismissals WHERE call_id=? AND installation_id=?", id, installationId,
     ).toArray().length > 0;
+  }
+
+  private relayPreviewFrame(ws: WebSocket, call: CallRow, sealed: string) {
+    const now = Date.now();
+    const last = this.lastPreviewFrame.get(ws);
+    if (last?.callId === call.id && now - last.at < PREVIEW_FRAME_MIN_INTERVAL_MS) return;
+    this.lastPreviewFrame.set(ws, { callId: call.id, at: now });
+    const text = JSON.stringify({ type: "call.preview-frame", callId: call.id, from: call.caller, sealed });
+    for (const recipient of this.ctx.getWebSockets(call.callee)) {
+      const installation = this.ctx.getTags(recipient)[1];
+      if (!installation || this.dismissed(call.id, installation)) continue;
+      try { recipient.send(text); } catch { /* 切断済みは無視 */ }
+    }
   }
 
   private callBelongsTo(call: CallRow, member: string, installationId?: string): boolean {
@@ -1205,6 +1221,14 @@ export class FamilyHub extends DurableObject<Env> {
     if (call.state !== "ringing" && call.state !== "accepted") return;
     if (call.state === "ringing" && Date.now() >= call.created_at + RING_TIMEOUT_MS) return;
     const routing = this.callRouting(call.id);
+    if (msg.type === "call.preview-frame") {
+      if (routing?.parallel && call.state === "ringing" && from === call.caller &&
+          this.mayManage(call.callee, from) &&
+          typeof msg.sealed === "string" && msg.sealed.length > 0 && raw.length <= PREVIEW_FRAME_MAX_LENGTH) {
+        this.relayPreviewFrame(ws, call, msg.sealed);
+      }
+      return;
+    }
     if (routing?.parallel && from === call.callee && call.state === "ringing" && msg.type !== "call.answer") return;
     if (msg.type === "call.preview-answer") {
       const caller = this.rosterMembers().find((member) => member.id === call.caller);

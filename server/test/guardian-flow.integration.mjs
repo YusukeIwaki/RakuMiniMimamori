@@ -179,7 +179,7 @@ async function frameSeen(connection, predicate) {
     if (frame) return frame;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  assert.fail("Expected a relayed avatar frame");
+  assert.fail("Expected a relayed WebSocket frame");
 }
 try {
   siblingWs.send({ type: "avatar.request", ...guestAvatar });
@@ -454,13 +454,32 @@ const caller = await avatarSocket(recoveryChild.deviceToken);
 const phoneA = await avatarSocket(enrolled.token);
 const phoneB = await avatarSocket(linked.token);
 try {
-  const { callId } = await api("POST", "/calls", { to: original.parentId, sealedOffer: "same encrypted offer" },
+  const { callId, parallel } = await api("POST", "/calls", { to: original.parentId, sealedOffer: "same encrypted offer" },
     recoveryChild.deviceToken);
+  assert.equal(parallel, true);
   await frameSeen(phoneA, (frame) => frame.type === "call.offer" && frame.callId === callId && frame.parallel);
   await frameSeen(phoneB, (frame) => frame.type === "call.offer" && frame.callId === callId && frame.parallel);
+  const preview = { type: "call.preview-frame", callId, sealed: "encrypted preview" };
+  phoneA.send({ ...preview, sealed: "wrong direction" });
+  phoneA.send({ type: "ping" });
+  await frameSeen(phoneA, (frame) => frame.type === "pong");
+  caller.send({ ...preview, sealed: "x".repeat(96_000) });
+  caller.send(preview);
+  for (const phone of [phoneA, phoneB]) {
+    const frame = await frameSeen(phone, (frame) => frame.type === preview.type && frame.callId === callId);
+    assert.deepEqual(frame, { ...preview, from: recoveryChild.deviceId });
+  }
+  assert.equal(caller.frames.some((frame) => frame.type === preview.type), false);
+  assert.equal((await api("GET", `/calls/${callId}`, undefined, linked.token)).state, "ringing");
   phoneB.send({ type: "call.answer", callId, sealed: "winning answer" });
   await frameSeen(caller, (frame) => frame.type === "call.answer" && frame.sealed === "winning answer");
   await frameSeen(phoneA, (frame) => frame.type === "call.answered_elsewhere" && frame.callId === callId);
+  // Wait out the rate limit so this verifies that accepted calls cannot relay previews.
+  await new Promise((resolve) => setTimeout(resolve, 750));
+  caller.send({ ...preview, sealed: "preview after answer" });
+  caller.send({ type: "call.ice", callId, sealed: "ICE after answer" });
+  await frameSeen(phoneB, (frame) => frame.sealed === "ICE after answer");
+  assert.equal(phoneB.frames.some((frame) => frame.sealed === "preview after answer"), false);
   phoneA.send({ type: "call.answer", callId, sealed: "late answer" });
   await api("POST", `/calls/${callId}/end`, { reject: true }, enrolled.token);
   assert.equal((await api("GET", `/calls/${callId}`, undefined, enrolled.token)).state, "ended");
@@ -495,6 +514,11 @@ try {
   await api("POST", `/calls/${busyId}/end`, { reject: true, busy: true }, enrolled.token);
   assert.equal((await api("GET", `/calls/${busyId}`, undefined, enrolled.token)).state, "ended");
   assert.equal((await api("GET", `/calls/${busyId}`, undefined, linked.token)).state, "ringing");
+  caller.send({ ...preview, callId: busyId });
+  caller.send({ type: "call.ice", callId: busyId, sealed: "ringing ICE after preview" });
+  await frameSeen(phoneB, (frame) => frame.type === preview.type && frame.callId === busyId);
+  await frameSeen(phoneA, (frame) => frame.sealed === "ringing ICE after preview");
+  assert.equal(phoneA.frames.some((frame) => frame.type === preview.type && frame.callId === busyId), false);
   phoneB.send({ type: "call.answer", callId: busyId, sealed: "answer from available device" });
   await frameSeen(caller, (frame) => frame.type === "call.answer" && frame.callId === busyId);
   await api("POST", `/calls/${busyId}/end`, {}, linked.token);

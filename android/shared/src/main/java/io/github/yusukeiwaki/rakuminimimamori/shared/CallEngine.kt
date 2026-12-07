@@ -1,9 +1,11 @@
 package io.github.yusukeiwaki.rakuminimimamori.shared
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -66,6 +68,7 @@ class CallEngine(
         fun onControl(message: JSONObject)
         fun onError(message: String)
         fun onRemoteVideo(visible: Boolean) {}
+        fun onIncomingPreview(callId: String) {}
         fun onLocalCameraChanged() {}
     }
 
@@ -87,6 +90,7 @@ class CallEngine(
                         "call.offer" -> handleOffer(msg.optString("from"), callId, msg.optString("sealed"), msg.optBoolean("parallel"))
                         "call.answer" -> handleSealedSdp(KIND_ANSWER, callId, msg.optString("sealed"))
                         "call.preview-answer" -> handleSealedSdp(KIND_PREVIEW, callId, msg.optString("sealed"))
+                        KIND_PREVIEW_FRAME -> handlePreviewFrame(callId, msg.optString("sealed"))
                         "call.ice" -> handleSealedIce(callId, msg.optString("sealed"))
                         "call.end", "call.reject" -> endMatchingCall(callId, if (type == "call.reject") "rejected" else "remote-ended")
                         "call.missed" -> endMatchingCall(callId, "missed")
@@ -102,6 +106,7 @@ class CallEngine(
     private var audioTrack: AudioTrack? = null
     private var audioSource: AudioSource? = null
     private var camera: CallCamera? = null
+    private var previewFrameSink: VideoSink? = null
     @Volatile var cameraStatus = CallCameraStatus.OFF
         private set
     private val egl by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { EglBase.create() }
@@ -138,8 +143,10 @@ class CallEngine(
     @Volatile var connectedAtMs: Long = 0; private set
     @Volatile var isDialing: Boolean = false; private set
 
-    private data class PendingIncoming(val callId: String, val fromId: String, val sdp: String)
+    private data class PendingIncoming(val callId: String, val fromId: String, val sdp: String, val snapshotPreview: Boolean)
+    private data class IncomingPreview(val callId: String, val bitmap: Bitmap, val expiresAt: Long)
     @Volatile private var pendingIncoming: PendingIncoming? = null
+    @Volatile private var incomingPreview: IncomingPreview? = null
     @Volatile private var peerGeneration = 0L
     private var callWatcher: Job? = null
     private var phaseTimeout: Job? = null
@@ -248,10 +255,12 @@ class CallEngine(
                 identity, me, to.encPub, KIND_OFFER, callId = null, seq.next(),
                 JSONObject().put("sdp", offer.description).put("preview", preview),
             )
-            val callId = api.createCall(to.id, sealed)
+            val call = api.createCall(to.id, sealed)
+            val callId = call.id
             activeCallId = callId
             peerId = to.id
             isDialing = true
+            if (call.parallel && preview) startPreviewFrames(callId, me, to)
             watchCall(callId)
             scheduleTimeout(callId, RING_LIMIT_MS, "missed")
             flushLocalIce()
@@ -284,16 +293,19 @@ class CallEngine(
                 sendEnd(callId, fromId, reject = true, busy = true)
                 return
             }
-            pendingIncoming = PendingIncoming(callId, fromId, opened.body.getString("sdp"))
+            val sdp = opened.body.getString("sdp")
+            val preview = !childCamera && trusted.get(fromId)?.kind == "device" &&
+                CallPreview.isOffered(opened.body.optBoolean("preview"), sdp)
+            val incoming = PendingIncoming(callId, fromId, sdp, snapshotPreview = parallel && preview)
+            pendingIncoming = incoming
             watchCall(callId)
             scheduleTimeout(callId, RING_LIMIT_MS, "missed")
             Log.i(TAG, "incoming call $callId from $fromId (signature ok)")
             onMain { listener.onIncomingCall(fromId, callId) }
-            if (!parallel && !childCamera && trusted.get(fromId)?.kind == "device" &&
-                CallPreview.isOffered(opened.body.optBoolean("preview"), pendingIncoming?.sdp.orEmpty())) {
+            if (!parallel && preview) {
                 // Establish the video transport while the call is still ringing.
                 // Audio stays disabled until the guardian explicitly accepts.
-                runCatching { preparePreview(pendingIncoming ?: return) }
+                runCatching { preparePreview(incoming) }
                     .onFailure { Log.w(TAG, "Could not prepare incoming preview", it) }
             }
         } catch (e: Exception) {
@@ -310,6 +322,7 @@ class CallEngine(
         val preparedTransport = prepared?.type == SessionDescription.Type.ANSWER
         if (!preparedTransport && pc != null) releaseMedia()
         pendingIncoming = null
+        incomingPreview = null
         activeCallId = incoming.callId
         peerId = incoming.fromId
         scheduleTimeout(incoming.callId, CONNECT_LIMIT_MS, "ice-failed")
@@ -342,6 +355,58 @@ class CallEngine(
         check(signaling.send(JSONObject().put("type", KIND_PREVIEW).put("callId", incoming.callId).put("sealed", sealed)))
         flushLocalIce()
     }
+
+    private fun startPreviewFrames(callId: String, fromId: String, to: MemberKeys) {
+        val track = camera?.track ?: return
+        var nextFrameAt = 0L
+        val sink = VideoSink { frame ->
+            val capturedAt = SystemClock.elapsedRealtime()
+            if (capturedAt < nextFrameAt || cameraStatus == CallCameraStatus.OFF ||
+                cameraStatus == CallCameraStatus.UNAVAILABLE) return@VideoSink
+            nextFrameAt = capturedAt + CallPreviewFrame.INTERVAL_MS
+            val body = runCatching { CallPreviewFrame.encode(frame) }
+                .onFailure { Log.w(TAG, "Could not encode incoming preview", it) }
+                .getOrNull() ?: return@VideoSink
+            scope.launch {
+                callMutex.withLock {
+                    if (activeCallId != callId || !isDialing || camera?.capturing != true ||
+                        cameraStatus == CallCameraStatus.UNAVAILABLE ||
+                        SystemClock.elapsedRealtime() - capturedAt >= CallPreviewFrame.INTERVAL_MS) return@withLock
+                    runCatching {
+                        val sealed = SealedEnvelope.sealSigned(
+                            identity, fromId, to.encPub, KIND_PREVIEW_FRAME, callId, seq.next(), body,
+                        )
+                        signaling.send(JSONObject().put("type", KIND_PREVIEW_FRAME).put("callId", callId).put("sealed", sealed))
+                    }.onFailure { Log.w(TAG, "Could not send incoming preview", it) }
+                }
+            }
+        }
+        previewFrameSink = sink
+        track.addSink(sink)
+    }
+
+    private fun stopPreviewFrames() {
+        previewFrameSink?.let { camera?.track?.removeSink(it) }
+        previewFrameSink = null
+    }
+
+    private fun handlePreviewFrame(callId: String, sealed: String) {
+        val incoming = pendingIncoming ?: return
+        if (incoming.callId != callId || !incoming.snapshotPreview || sealed.length > CallPreviewFrame.MAX_SEALED_LENGTH) return
+        try {
+            val opened = SealedEnvelope.openSigned(identity, sealed, KIND_PREVIEW_FRAME, trusted::signPubOf, replayGuard)
+            if (opened.callId != callId || opened.fromId != incoming.fromId) return
+            val bitmap = CallPreviewFrame.decode(opened.body) ?: return
+            incomingPreview = IncomingPreview(callId, bitmap, SystemClock.elapsedRealtime() + CallPreviewFrame.LIFETIME_MS)
+            onMain { if (incomingCallId == callId) listener.onIncomingPreview(callId) }
+        } catch (error: Exception) {
+            Log.w(TAG, "Incoming preview rejected: ${error.message}")
+        }
+    }
+
+    fun incomingPreview(callId: String): Bitmap? = incomingPreview
+        ?.takeIf { it.callId == callId && SystemClock.elapsedRealtime() < it.expiresAt }
+        ?.bitmap
 
     private suspend fun createAnswerFor(incoming: PendingIncoming, startCamera: Boolean = false): SessionDescription {
         val connection = createPeerConnection(rtcConfig())
@@ -552,6 +617,7 @@ class CallEngine(
             synchronized(sentLocalIce) { sentLocalIce.toList() }.forEach { sendLocalIce(it, remember = false) }
             if (kind == KIND_ANSWER) {
                 isDialing = false
+                stopPreviewFrames()
                 if (connectedAtMs == 0L) scheduleTimeout(callId, CONNECT_LIMIT_MS, "ice-failed")
                 acceptMedia(callId)
             }
@@ -656,6 +722,7 @@ class CallEngine(
         callWatcher?.cancel()
         callWatcher = null
         pendingIncoming = null
+        incomingPreview = null
         releaseMedia()
         synchronized(bufferedLocalIce) { bufferedLocalIce.clear() }
         synchronized(bufferedRemoteIce) { bufferedRemoteIce.clear() }
@@ -672,6 +739,7 @@ class CallEngine(
     }
 
     private fun releaseMedia() {
+        stopPreviewFrames()
         synchronized(videoLock) {
             videoSink?.let { remoteVideo?.removeSink(it) }
             remoteVideo = null
@@ -837,10 +905,11 @@ class CallEngine(
         private const val RING_LIMIT_MS = 32_000L
         private const val CONNECT_LIMIT_MS = 20_000L
         private val CALL_SIGNALS = setOf("call.offer", "call.answer", "call.preview-answer", "call.ice",
-            "call.end", "call.reject", "call.missed", "call.answered_elsewhere")
+            "call.end", "call.reject", "call.missed", "call.answered_elsewhere", KIND_PREVIEW_FRAME)
         const val KIND_OFFER = "call.offer"
         const val KIND_ANSWER = "call.answer"
         private const val KIND_PREVIEW = "call.preview-answer"
+        private const val KIND_PREVIEW_FRAME = "call.preview-frame"
         const val KIND_ICE = "call.ice"
         const val KIND_END = "call.end"
     }
