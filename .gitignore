@@ -25,6 +25,7 @@ android/keystore.properties
 android/**/build/
 android/.gradle/
 android/**/google-services.json
+/android_release_build.sh
 *.apk
 *.aab
 

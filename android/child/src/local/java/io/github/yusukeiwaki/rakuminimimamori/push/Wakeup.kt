@@ -8,6 +8,8 @@ import io.github.yusukeiwaki.rakuminimimamori.MimamoriApp
  * 本番との差分はここだけ。平常時に接続しっぱなしになるため、電池消費は本番より大きい。
  */
 object Wakeup {
+    fun subscribeToUpdates() = Unit
+
     fun start(context: Context) {
         MimamoriApp.sessionOf(context).startPersistentSignaling()
     }

@@ -7,3 +7,5 @@ JWT_SECRET=local-dev-secret-change-me
 LOCAL_TURN_URLS=turn:10.0.2.2:3478?transport=udp,turn:10.0.2.2:3478?transport=tcp
 LOCAL_TURN_USERNAME=mimamori
 LOCAL_TURN_CREDENTIAL=mimamori-local
+# ローカルOTA公開コマンドと同じ値を使う。本番では wrangler secret put OTA_ADMIN_TOKEN で設定する。
+OTA_ADMIN_TOKEN=local-ota-test

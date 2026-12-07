@@ -20,8 +20,8 @@ android {
         minSdk = 28
         // 設計書の推奨どおり 28。ストア配布せず adb で入れる前提。
         targetSdk = 28
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.gradleProperty("releaseVersionCode").map(String::toInt).orElse(1).get()
+        versionName = providers.gradleProperty("releaseVersionName").orElse("0.1.0").get()
         buildConfigField("boolean", "KEEP_ADB_IN_KIOSK", keepAdbInKiosk.get().toString())
         buildConfigField("boolean", "QUIET_TEST", "false")
     }
@@ -29,6 +29,7 @@ android {
     productFlavors {
         create("local") {
             dimension = "env"
+            manifestPlaceholders["otaChannel"] = "local"
             // エミュレータから見た開発ホスト。実機で使う場合は PC の LAN IP に変える。
             buildConfigField("String", "SERVER_BASE", "\"http://10.0.2.2:8787\"")
             buildConfigField("boolean", "LOCAL_DEV", "true")
@@ -36,6 +37,7 @@ android {
         }
         create("prod") {
             dimension = "env"
+            manifestPlaceholders["otaChannel"] = "prod"
             buildConfigField("String", "SERVER_BASE", "\"https://rakuminimimamori.yusukeiwaki.workers.dev\"")
             buildConfigField("boolean", "LOCAL_DEV", "false")
         }
@@ -59,6 +61,7 @@ android {
 
 dependencies {
     implementation(project(":shared"))
+    implementation(project(":ota"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)

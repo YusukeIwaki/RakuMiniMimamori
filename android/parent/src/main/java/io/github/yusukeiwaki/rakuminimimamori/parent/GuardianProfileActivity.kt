@@ -90,9 +90,16 @@ class GuardianProfileActivity : AppCompatActivity() {
                 onName = { editDisplayName("保護者の名前を変更", name, save = session::renameSelf) },
             )
             card("保護者端末") {
+                val currentId = session.installationId
+                val hasAnotherDevice = devices.any { (deviceId, _) -> deviceId != currentId }
                 devices.forEach { (deviceId, label) ->
-                    val here = if (deviceId == session.installationId) "（この端末）" else ""
+                    val isCurrentDevice = deviceId == currentId
+                    val here = if (isCurrentDevice) "（この端末）" else ""
                     button("$label$here を解除", R.style.ParentTextButton) { confirmUnlink(deviceId, label) }
+                        .isEnabled = !isCurrentDevice || (hasAnotherDevice && !deviceListFailed)
+                    if (isCurrentDevice && !hasAnotherDevice && !deviceListFailed) {
+                        label("最後の1台のため、この端末のリンクは解除できません。")
+                    }
                 }
                 if (deviceListFailed) button("端末一覧を再読み込み", R.style.ParentTextButton, ::refreshDevices)
                 if (devices.isEmpty() && !deviceListFailed) label("端末一覧を確認しています")
@@ -151,8 +158,13 @@ class GuardianProfileActivity : AppCompatActivity() {
                         if (!isCurrentDevice) refreshDevices()
                     } catch (error: CancellationException) {
                         throw error
-                    } catch (_: Exception) {
-                        Toast.makeText(this@GuardianProfileActivity, "端末を解除できませんでした", Toast.LENGTH_LONG).show()
+                    } catch (error: Exception) {
+                        val lastDevice = error is ApiException && error.status == 409 &&
+                            error.message?.contains("\"last_guardian_device\"") == true
+                        if (lastDevice) refreshDevices()
+                        val message = if (lastDevice) "最後の1台のため、この端末のリンクは解除できません。"
+                            else "端末を解除できませんでした"
+                        Toast.makeText(this@GuardianProfileActivity, message, Toast.LENGTH_LONG).show()
                     }
                 }
             }.show()

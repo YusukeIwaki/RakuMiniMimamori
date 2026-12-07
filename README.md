@@ -40,7 +40,7 @@ scripts/run-local.sh install
 | [android/parent/](android/parent/) | 保護者アプリ `io.github.yusukeiwaki.rakuminimimamori.parent`（管理画面 / 地図 / ConnectionService） |
 | [scripts/](scripts/) | ローカル起動、サーバー API スモーク（`smoke_server.py`）、UI 駆動（`drive_ui.py`） |
 | [tools/](tools/) | ローカル用 coturn 設定 |
-| [docs/](docs/) | ローカル開発（[LOCAL_DEV.md](docs/LOCAL_DEV.md)）、暗号プロトコル（[PROTOCOL.md](docs/PROTOCOL.md)） |
+| [docs/](docs/) | ローカル開発（[LOCAL_DEV.md](docs/LOCAL_DEV.md)）、[Android OTA 配布](docs/OTA.md)、暗号プロトコル（[PROTOCOL.md](docs/PROTOCOL.md)） |
 
 flavor は `local`（開発: `http://10.0.2.2:8787`、FCM の代わりに WebSocket 常時接続、
 開発用ログイン、adb を止めないキオスク制限）と `prod`（本番: FCM 起床、平常時は無接続、

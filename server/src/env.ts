@@ -1,6 +1,8 @@
 export interface Env {
   FAMILY_HUB: DurableObjectNamespace;
   DB: D1Database;
+  OTA_APKS: R2Bucket;
+  OTA_ADMIN_TOKEN?: string;
   JWT_SECRET?: string;
   DEV_AUTH?: string; // "1" のときだけ /auth/dev を許可 (ローカル専用)
   GOOGLE_CLIENT_IDS?: string; // カンマ区切り。Google ID トークンの aud 検証用

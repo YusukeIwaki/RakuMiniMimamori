@@ -16,19 +16,21 @@ android {
         applicationId = "io.github.yusukeiwaki.rakuminimimamori.parent"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.gradleProperty("releaseVersionCode").map(String::toInt).orElse(1).get()
+        versionName = providers.gradleProperty("releaseVersionName").orElse("0.1.0").get()
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${googleWebClientId.get()}\"")
     }
     flavorDimensions += "env"
     productFlavors {
         create("local") {
             dimension = "env"
+            manifestPlaceholders["otaChannel"] = "local"
             buildConfigField("String", "SERVER_BASE", "\"http://10.0.2.2:8787\"")
             buildConfigField("boolean", "LOCAL_DEV", "true")
         }
         create("prod") {
             dimension = "env"
+            manifestPlaceholders["otaChannel"] = "prod"
             buildConfigField("String", "SERVER_BASE", "\"https://rakuminimimamori.yusukeiwaki.workers.dev\"")
             buildConfigField("boolean", "LOCAL_DEV", "false")
         }
@@ -47,6 +49,7 @@ android {
 
 dependencies {
     implementation(project(":shared"))
+    implementation(project(":ota"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.credentials.core)

@@ -15,8 +15,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import io.github.yusukeiwaki.rakuminimimamori.ota.OtaHost
+import io.github.yusukeiwaki.rakuminimimamori.ota.OtaUpdates
+import io.github.yusukeiwaki.rakuminimimamori.parent.push.ParentWakeup
 
-class ParentApp : Application() {
+class ParentApp : Application(), OtaHost {
+    override val ota by lazy { OtaUpdates(this, BuildConfig.SERVER_BASE, deviceOwner = false) { session.engine } }
+
     lateinit var session: ParentSession
         private set
     private var resumedActivity: Activity? = null
@@ -56,6 +61,8 @@ class ParentApp : Application() {
         Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE))
         Configuration.getInstance().userAgentValue = "MimamoriParent/0.1"
         session = ParentSession(this)
+        ota.start()
+        ParentWakeup.subscribeToUpdates()
     }
 
     internal fun replaceSession(retired: ParentSession, openLogin: Boolean = false) {

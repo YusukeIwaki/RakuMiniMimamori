@@ -18,6 +18,9 @@
       "database_id": "bf94df04-83b3-45af-a990-b0d3b469cc0c"
     }
   ],
+  "r2_buckets": [
+    { "binding": "OTA_APKS", "bucket_name": "rakuminimimamori-ota" }
+  ],
   "vars": {
     // ローカル TURN (coturn) を使うときだけ .dev.vars で上書きする。
     // 本番は CF_TURN_KEY_ID / CF_TURN_API_TOKEN (secret) を優先する。

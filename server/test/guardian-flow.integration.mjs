@@ -420,6 +420,8 @@ const enrolled = await api("POST", "/guardian-devices/migrate", {
 await api("GET", "/guardian-devices/session", undefined, reinstalled.token, 401);
 const pending = await installLogin("recovery-owner", installationB, makeKeys(), "Phone B");
 assert.equal((await api("GET", "/guardian-devices/session", undefined, pending.token)).active, false);
+assert.equal((await api("DELETE", `/guardian-devices/${installationA}`, undefined, enrolled.token, 409)).error,
+  "last_guardian_device");
 await api("GET", "/locations?deviceId=" + recoveryChild.deviceId, undefined, pending.token, 403);
 const link = await api("POST", "/guardian-devices/link", {}, pending.token);
 assert.equal((await api("GET", "/guardian-devices/link", undefined, pending.token)).sealed, null);
@@ -500,10 +502,13 @@ try {
 }
 console.log("PASS same-account installations ring together, settle on the first answer or decline, and revoke deleted device sessions");
 
-await api("DELETE", `/guardian-devices/${installationB}`, undefined, linked.token);
-await api("GET", "/guardian-devices/session", undefined, linked.token, 401);
+assert.equal((await api("DELETE", `/guardian-devices/${installationB}`, undefined, linked.token, 409)).error,
+  "last_guardian_device");
+assert.equal((await api("GET", "/guardian-devices/session", undefined, linked.token)).active, true);
+// Treat Phone B as lost: its installation is still registered, but cannot approve a replacement.
 const replacementKeys = makeKeys();
-const replacement = await installLogin("recovery-owner", randomUUID(), replacementKeys, "Replacement");
+const replacementId = randomUUID();
+const replacement = await installLogin("recovery-owner", replacementId, replacementKeys, "Replacement");
 assert.equal((await api("GET", "/guardian-devices/session", undefined, replacement.token)).active, false);
 await api("POST", "/guardian-invites/recover", { deviceId: recoveryChild.deviceId }, replacement.token);
 const replacementInvite = (await api("GET", "/guardian-invites/pending", undefined, recoveryChild.deviceToken)).invite;
@@ -519,7 +524,8 @@ await api("POST", "/guardian-invites/approve", {
 await api("POST", "/guardian-invites/finish", replacementQr, replacement.token);
 assert.equal((await api("GET", "/guardian-devices/session", undefined, replacement.token)).active, true);
 assert.deepEqual((await api("GET", "/family", undefined, replacement.token)).deviceIds, [recoveryChild.deviceId]);
-console.log("PASS child-approved recovery works when no previously linked guardian device remains");
+await api("GET", "/guardian-devices/session", undefined, linked.token, 401);
+console.log("PASS the last active installation is protected and child-approved recovery can replace a lost phone");
 
 const qrOnlyId = randomUUID();
 const qrOnlyCode = randomBytes(32).toString("base64url");
@@ -541,3 +547,12 @@ const qrOnlyLinked = await api("POST", "/guardian-device-enrollment", { ...qrOnl
 assert.equal(qrOnlyLinked.parentId, original.parentId);
 assert.deepEqual((await api("GET", "/family", undefined, qrOnlyLinked.token)).deviceIds, [recoveryChild.deviceId]);
 console.log("PASS QR approval securely links an installation without Google credentials on that device");
+
+const competingUnlinks = await Promise.all([[replacementId, replacement.token], [qrOnlyId, qrOnlyLinked.token]]
+  .map(([id, token]) => fetch(base + `/guardian-devices/${id}`, {
+    method: "DELETE", headers: { Authorization: "Bearer " + token },
+  })));
+assert.deepEqual(competingUnlinks.map(({ status }) => status).sort(), [200, 409]);
+const survivorToken = competingUnlinks[0].status === 409 ? replacement.token : qrOnlyLinked.token;
+assert.equal((await api("GET", "/guardian-devices", undefined, survivorToken)).devices.length, 1);
+console.log("PASS concurrent unlink requests leave one active guardian installation");

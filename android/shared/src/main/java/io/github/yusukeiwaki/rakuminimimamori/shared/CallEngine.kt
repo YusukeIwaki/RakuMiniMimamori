@@ -56,6 +56,7 @@ class CallEngine(
     private val listener: Listener,
     private val closeWsOnConnect: Boolean = false,
     private val childCamera: Boolean = false,
+    private val installGate: CallInstallGate? = null,
 ) {
     interface Listener {
         fun onIncomingCall(fromId: String, callId: String)
@@ -74,7 +75,7 @@ class CallEngine(
     private val seq = AtomicLong(System.currentTimeMillis())
     private val replayGuard = ReplayGuard()
     private val iceMutex = Mutex()
-    private val callMutex = Mutex()
+    private val callMutex = installGate?.callMutex ?: Mutex()
     private val signalChannel = kotlinx.coroutines.channels.Channel<JSONObject>(kotlinx.coroutines.channels.Channel.UNLIMITED)
 
     init {
@@ -216,9 +217,12 @@ class CallEngine(
         return created
     }
 
+    suspend fun commitUpdateWhenIdle(sessionId: Int, commit: () -> Unit): Boolean =
+        checkNotNull(installGate).commitWhenIdle(sessionId, { currentCallId != null }, commit)
+
     /** 発信。offer を封緘して POST /calls、応答は WebSocket で待つ。 */
     suspend fun startCall(to: MemberKeys) = callMutex.withLock {
-        if (currentCallId != null) return@withLock
+        if (currentCallId != null || installGate?.isInstalling == true) return@withLock
         val me = myId() ?: throw IllegalStateException("not paired / not logged in")
         signaling.connect()
         try {
@@ -268,7 +272,7 @@ class CallEngine(
     }
 
     private suspend fun handleOffer(fromId: String, callId: String, sealed: String, parallel: Boolean) {
-        if (callId.isBlank() || currentCallId == callId) return
+        if (callId.isBlank() || currentCallId == callId || installGate?.isInstalling == true) return
         try {
             if (trusted.get(fromId) == null) {
                 Log.w(TAG, "offer from untrusted member $fromId ignored")

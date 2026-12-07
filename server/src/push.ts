@@ -64,15 +64,25 @@ async function googleAccessToken(env: Env): Promise<string | null> {
 }
 
 export async function sendFcm(env: Env, token: string, data: Record<string, string>): Promise<void> {
+  const sent = await sendFcmMessage(env, { token, data, android: { priority: "HIGH", ttl: "30s" } });
+  if (sent === false) console.warn("FCM send failed", data.type);
+}
+
+export async function sendOtaPush(env: Env, topic: string): Promise<boolean> {
+  return await sendFcmMessage(env, { topic, data: { type: "ota_available" },
+    android: { priority: "NORMAL", ttl: "86400s", collapse_key: "ota" } }) === true;
+}
+
+async function sendFcmMessage(env: Env, message: object): Promise<boolean | null> {
   const accessToken = await googleAccessToken(env);
   const projectId = env.FCM_PROJECT_ID;
-  if (!accessToken || !projectId) return; // 資格情報なし (ローカル) では送らない
+  if (!accessToken || !projectId) return null;
   const response = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
     method: "POST",
     headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ message: { token, data, android: { priority: "HIGH", ttl: "30s" } } }),
+    body: JSON.stringify({ message }),
   });
-  if (!response.ok) console.warn("FCM send failed", data.type, response.status);
+  return response.ok;
 }
 
 async function apnsJwt(env: Env): Promise<string | null> {

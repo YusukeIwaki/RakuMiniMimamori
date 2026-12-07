@@ -135,6 +135,7 @@ class ChildSession(private val context: Context) : SignalingClient.Listener {
             override fun onLocalCameraChanged() = notifyUi("call-camera")
             override fun onError(message: String) = notifyUi("call-error:$message")
         },
+        installGate = (context.applicationContext as MimamoriApp).ota.callGate,
         closeWsOnConnect = !BuildConfig.LOCAL_DEV,
         childCamera = true,
     )

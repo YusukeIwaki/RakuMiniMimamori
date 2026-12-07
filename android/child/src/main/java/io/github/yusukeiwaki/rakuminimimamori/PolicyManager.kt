@@ -74,6 +74,30 @@ object PolicyManager {
         return dpm.isDeviceOwnerApp(ctx.packageName)
     }
 
+    /** Android 9 checks DISALLOW_INSTALL_APPS even for Device Owner sessions. */
+    @Synchronized
+    fun withSelfUpdateSession(ctx: Context, createSession: () -> Int): Int {
+        val dpm = ctx.getSystemService(DevicePolicyManager::class.java)
+        val admin = adminComponent(ctx)
+        val restriction = UserManager.DISALLOW_INSTALL_APPS
+        if (!dpm.getUserRestrictions(admin).getBoolean(restriction)) return createSession()
+        dpm.clearUserRestriction(admin, restriction)
+        try {
+            return createSession()
+        } finally {
+            dpm.addUserRestriction(admin, restriction)
+        }
+    }
+
+    @Synchronized
+    fun restoreInstallRestriction(ctx: Context) {
+        if (!BuildConfig.LOCAL_DEV && isDeviceOwner(ctx) && MimamoriApp.sessionOf(ctx).mode() == Mode.KIOSK) {
+            ctx.getSystemService(DevicePolicyManager::class.java)
+                .addUserRestriction(adminComponent(ctx), UserManager.DISALLOW_INSTALL_APPS)
+        }
+    }
+
+    @Synchronized
     fun enterKiosk(ctx: Context) {
         MimamoriApp.sessionOf(ctx).setMode(Mode.KIOSK)
         if (!isDeviceOwner(ctx)) {
@@ -130,6 +154,7 @@ object PolicyManager {
         Log.i(TAG, "entered kiosk mode (local=${BuildConfig.LOCAL_DEV})")
     }
 
+    @Synchronized
     fun enterMaintenance(ctx: Context, minutes: Int) {
         if (isDeviceOwner(ctx)) {
             val dpm = ctx.getSystemService(DevicePolicyManager::class.java)

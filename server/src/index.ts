@@ -1,4 +1,5 @@
 import type { Env, Who } from "./env";
+import { otaRoute } from "./ota";
 import { json, sha256Hex, fingerprint, randomCode, randomToken } from "./env";
 import { authenticate, issueParentJwt, verifyGoogleIdToken } from "./auth";
 import { iceServers } from "./ice";
@@ -77,6 +78,8 @@ class HttpError extends Error {
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     try {
+      const ota = await otaRoute(req, env);
+      if (ota) return ota;
       return await route(req, env);
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message }, e.status);
@@ -596,10 +599,20 @@ async function guardianDevices(path: string, method: string, req: Request, env: 
   }
   const target = path.split("/")[2];
   if (method === "DELETE" && target && INSTALLATION_ID.test(target)) {
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM guardian_installations WHERE id=? AND parent_id=?").bind(target, who.id),
-      env.DB.prepare("DELETE FROM guardian_link_receipts WHERE id=? AND parent_id=?").bind(target, who.id),
+    // Count the other active devices in the deletion itself so concurrent requests leave one active device.
+    const [, , remaining] = await env.DB.batch([
+      env.DB.prepare(
+        "DELETE FROM guardian_installations WHERE id=? AND parent_id=? AND (active=0 OR EXISTS (" +
+        "SELECT 1 FROM guardian_installations other WHERE other.parent_id=guardian_installations.parent_id " +
+        "AND other.active=1 AND other.id<>guardian_installations.id))",
+      ).bind(target, who.id),
+      env.DB.prepare(
+        "DELETE FROM guardian_link_receipts WHERE id=? AND parent_id=? AND NOT EXISTS (" +
+        "SELECT 1 FROM guardian_installations WHERE id=? AND parent_id=?)",
+      ).bind(target, who.id, target, who.id),
+      env.DB.prepare("SELECT 1 FROM guardian_installations WHERE id=? AND parent_id=?").bind(target, who.id),
     ]);
+    if (remaining.results.length) throw new HttpError(409, "last_guardian_device");
     if (family) await family.unlinkInstallation(who.id as never, target as never);
     return json({ ok: true });
   }

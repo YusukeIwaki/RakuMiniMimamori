@@ -23,7 +23,6 @@ class PairingActivity : AppCompatActivity() {
     private lateinit var session: ParentSession
     private lateinit var response: TextView
     private val recoveryDevice get() = intent.getStringExtra(RECOVERY_DEVICE)
-    private val addingChild get() = intent.getBooleanExtra(ADD_CHILD, false)
     private val codeInputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
     private var busy = false
 
@@ -35,22 +34,18 @@ class PairingActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         session = ParentApp.sessionOf(this)
-        if (!session.isLoggedIn || (addingChild && !session.canEnrollDevice)) {
+        if (!session.isLoggedIn) {
             finish()
             return
         }
         val recovery = recoveryDevice
-        val title = when {
-            recovery != null -> "保護者の復帰"
-            addingChild -> "子どもの追加"
-            else -> "保護者の招待を読み取る"
-        }
+        val title = if (recovery != null) "保護者の復帰" else "子ども端末のQRを読み取る"
         val frame = ParentUi.screenWithBack(this, title) { finish() }
         val screen = ParentUi.scrollRoot(this) {
             label(when {
                 recovery != null -> "子ども端末に復帰をリクエストし、承認後に表示される QR を読み取ります。"
-                addingChild -> "子ども端末に表示したペアリング用の QR を読み取ります。"
-                else -> "子ども端末に表示した追加招待用の QR を読み取ります。"
+                session.canEnrollDevice -> "子ども端末に表示したペアリング用または保護者の招待用の QR を読み取ります。"
+                else -> "子ども端末に表示した保護者の招待用の QR を読み取ります。"
             })
             response = status()
             if (recovery != null) button("端末に復帰をリクエスト", R.style.ParentTonalButton) {
@@ -77,7 +72,7 @@ class PairingActivity : AppCompatActivity() {
                     .setPrompt("子ども端末の QR を映してください")
                     .setBeepEnabled(false))
             }
-            if (addingChild) {
+            if (recovery == null && session.canEnrollDevice) {
                 card("手入力でペアリング") {
                     val code = input("ペアリングコード (手入力)").apply { inputType = codeInputType }
                     val fingerprint = input("指紋の先頭 (端末画面と照合)").apply { inputType = codeInputType }
@@ -87,7 +82,8 @@ class PairingActivity : AppCompatActivity() {
                         }
                     }
                 }
-            } else if (BuildConfig.LOCAL_DEV) {
+            }
+            if (BuildConfig.LOCAL_DEV) {
                 val invite = input("追加招待QRの内容 (開発用)").apply { inputType = codeInputType }
                 button("開発用の招待読み取り", R.style.ParentTextButton) { readQr(invite.text.toString()) }
             }
@@ -97,25 +93,33 @@ class PairingActivity : AppCompatActivity() {
     }
 
     private fun readQr(text: String) {
-        if (addingChild) {
-            val parsed = parsePairingQr(text) ?: run { response.text = "子ども端末の QR を読み取ってください"; return }
-            complete("ペアリング中…", "ペアリングできました") {
-                session.pair(parsed.code, parsed.fingerprint, parsed.deviceId)
-            }
-        } else {
-            val invite = GuardianInvite.parse(text) ?: run { response.text = "追加招待用の QR を読み取ってください"; return }
-            val recovery = recoveryDevice
-            if (recovery != null && recovery != invite.deviceId) {
-                response.text = "選んだ子ども端末の QR を読み取ってください"
+        val recovery = recoveryDevice
+        val pairing = if (recovery == null) parsePairingQr(text) else null
+        if (pairing != null) {
+            if (!session.canEnrollDevice) {
+                response.text = "このアカウントには子ども端末を追加する権限がありません"
                 return
             }
-            complete("QR を確認中…", if (recovery != null) "保護者として復帰しました" else "保護者に追加されました") {
-                session.joinWithInvite(invite) {
-                    val action = if (recovery != null) "復帰" else "保護者の追加"
-                    response.text = "子ども端末で${action}を確認してください…\n照合用の指紋: ${session.identity.fingerprint().take(16)}"
-                }
-                io.github.yusukeiwaki.rakuminimimamori.parent.push.ParentWakeup.start(this@PairingActivity)
+            complete("ペアリング中…", "ペアリングできました") {
+                session.pair(pairing.code, pairing.fingerprint, pairing.deviceId)
             }
+            return
+        }
+        val invite = GuardianInvite.parse(text)
+        if (invite == null) {
+            response.text = if (recovery != null) "復帰用の QR を読み取ってください" else "子ども端末の QR を読み取ってください"
+            return
+        }
+        if (recovery != null && recovery != invite.deviceId) {
+            response.text = "選んだ子ども端末の QR を読み取ってください"
+            return
+        }
+        complete("QR を確認中…", if (recovery != null) "保護者として復帰しました" else "保護者に追加されました") {
+            session.joinWithInvite(invite) {
+                val action = if (recovery != null) "復帰" else "保護者の追加"
+                response.text = "子ども端末で${action}を確認してください…\n照合用の指紋: ${session.identity.fingerprint().take(16)}"
+            }
+            io.github.yusukeiwaki.rakuminimimamori.parent.push.ParentWakeup.start(this@PairingActivity)
         }
     }
 
@@ -139,7 +143,6 @@ class PairingActivity : AppCompatActivity() {
     }
 
     companion object {
-        const val ADD_CHILD = "add_child"
         const val RECOVERY_DEVICE = "recovery_device"
     }
 }

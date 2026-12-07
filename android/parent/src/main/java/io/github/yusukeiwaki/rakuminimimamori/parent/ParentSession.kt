@@ -59,7 +59,7 @@ data class QrPairing(val code: String, val deviceId: String, val fingerprint: St
 
 fun parsePairingQr(text: String): QrPairing? {
     val uri = runCatching { android.net.Uri.parse(text) }.getOrNull() ?: return null
-    if (uri.scheme != "mimamori") return null
+    if (uri.scheme != "mimamori" || uri.encodedAuthority != "pair") return null
     val code = uri.getQueryParameter("code") ?: return null
     val deviceId = uri.getQueryParameter("deviceId") ?: return null
     val fp = uri.getQueryParameter("fp") ?: return null
@@ -150,6 +150,7 @@ class ParentSession(context: Context) : SignalingClient.Listener {
             override fun onRemoteVideo(visible: Boolean) = notifyUi("call-video:$visible")
             override fun onError(message: String) = notifyUi("call-error:$message")
         },
+        installGate = (context.applicationContext as ParentApp).ota.callGate,
         closeWsOnConnect = false,
     )
 

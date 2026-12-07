@@ -86,6 +86,16 @@ class MainActivity : AppCompatActivity() {
         if (!googleLoginInProgress && session.isLoggedIn) checkSession()
     }
 
+    override fun onPostResume() {
+        super.onPostResume()
+        (application as ParentApp).ota.onResume(this)
+    }
+
+    override fun onPause() {
+        (application as ParentApp).ota.onPause(this)
+        super.onPause()
+    }
+
     private fun checkSession() {
         scope.launch {
             val checked = session
@@ -257,15 +267,13 @@ class MainActivity : AppCompatActivity() {
                 menu.layoutParams = LinearLayout.LayoutParams(dp(context, 48), dp(context, 48))
                 menu.setOnClickListener {
                     PopupMenu(this@MainActivity, menu, Gravity.END).apply {
-                        if (session.canEnrollDevice) this.menu.add(0, MENU_ADD_CHILD, 0, "子どもの追加")
-                        this.menu.add(0, MENU_GUARDIAN_INVITE, 1, "保護者の招待を読み取る")
-                        this.menu.add(0, MENU_EDIT_PROFILE, 2, "保護者プロフィール編集")
+                        this.menu.add(0, MENU_SCAN_CHILD_QR, 0, "子ども端末のQRを読み取る")
+                        this.menu.add(0, MENU_EDIT_PROFILE, 1, "保護者プロフィール編集")
                         setOnMenuItemClickListener { item ->
                             if (item.itemId == MENU_EDIT_PROFILE) {
                                 startActivity(Intent(this@MainActivity, GuardianProfileActivity::class.java))
                             } else {
-                                startActivity(Intent(this@MainActivity, PairingActivity::class.java)
-                                    .putExtra(PairingActivity.ADD_CHILD, item.itemId == MENU_ADD_CHILD))
+                                startActivity(Intent(this@MainActivity, PairingActivity::class.java))
                             }
                             true
                         }
@@ -303,8 +311,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
-        const val MENU_ADD_CHILD = 1
-        const val MENU_GUARDIAN_INVITE = 2
-        const val MENU_EDIT_PROFILE = 3
+        const val MENU_SCAN_CHILD_QR = 1
+        const val MENU_EDIT_PROFILE = 2
     }
 }

@@ -4,8 +4,19 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageInstaller
+import io.github.yusukeiwaki.rakuminimimamori.ota.OtaHost
+import io.github.yusukeiwaki.rakuminimimamori.ota.OtaUpdates
+import io.github.yusukeiwaki.rakuminimimamori.push.Wakeup
 
-class MimamoriApp : Application() {
+class MimamoriApp : Application(), OtaHost {
+    override val ota by lazy {
+        OtaUpdates(this, BuildConfig.SERVER_BASE, deviceOwner = true, createSession = ::createUpdateSession) { session.engine }
+    }
+
+    private fun createUpdateSession(params: PackageInstaller.SessionParams): Int =
+        PolicyManager.withSelfUpdateSession(this) { packageManager.packageInstaller.createSession(params) }
+
     @Volatile lateinit var session: ChildSession
         private set
 
@@ -13,6 +24,9 @@ class MimamoriApp : Application() {
         super.onCreate()
         createNotificationChannels()
         session = ChildSession(this)
+        PolicyManager.restoreInstallRestriction(this)
+        ota.start()
+        Wakeup.subscribeToUpdates()
     }
 
     internal fun replaceSession(retired: ChildSession) {

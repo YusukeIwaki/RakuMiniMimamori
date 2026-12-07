@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "Mimamori"
-include(":shared", ":child", ":parent")
+include(":shared", ":ota", ":child", ":parent")
