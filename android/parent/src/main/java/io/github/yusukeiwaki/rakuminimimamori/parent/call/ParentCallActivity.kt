@@ -16,6 +16,7 @@ import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoSink
 import java.util.concurrent.atomic.AtomicBoolean
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -30,6 +31,9 @@ class ParentCallActivity : AppCompatActivity() {
     private lateinit var session: ParentSession
     private var callId = ""
     private var phase = ParentCallPhase.DIALING
+    private val blockIncomingBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = Unit
+    }
     private var muted = false
     private var callAudioActive = false
     private lateinit var videoRenderer: SurfaceViewRenderer
@@ -73,6 +77,7 @@ class ParentCallActivity : AppCompatActivity() {
             finish()
             return
         }
+        onBackPressedDispatcher.addCallback(this, blockIncomingBack)
         val outgoing = session.engine.isDialing
         val peerId = session.engine.incomingFromId ?: session.engine.peerId.orEmpty()
         val peerName = session.memberForDisplay(peerId)?.name?.takeIf(String::isNotBlank) ?: "子ども端末"
@@ -182,6 +187,7 @@ class ParentCallActivity : AppCompatActivity() {
 
     private fun showPhase(next: ParentCallPhase, label: String) {
         phase = next
+        blockIncomingBack.isEnabled = next == ParentCallPhase.INCOMING
         screen.showPhase(next, label)
     }
 
