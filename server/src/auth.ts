@@ -71,9 +71,12 @@ export async function verifyGoogleIdToken(env: Env, idToken: string): Promise<{ 
   if (!res.ok) return null;
   const info = (await res.json()) as { sub?: string; aud?: string; name?: string; exp?: string };
   if (!info.sub || !info.aud || !allowed.includes(info.aud)) return null;
-  const subjects = (env.GOOGLE_ALLOWED_SUBJECTS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (subjects.length > 0 && !subjects.includes(info.sub)) return null;
   if (info.exp && Number(info.exp) * 1000 < Date.now()) return null;
+  const subjects = (env.GOOGLE_ALLOWED_SUBJECTS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (subjects.length > 0 && !subjects.includes(info.sub)) {
+    console.warn({ event: "google_login_subject_denied", sub: info.sub });
+    return null;
+  }
   return { sub: `google:${info.sub}`, name: info.name ?? "保護者" };
 }
 
