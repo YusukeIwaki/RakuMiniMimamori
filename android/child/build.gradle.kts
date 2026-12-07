@@ -9,7 +9,6 @@ if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
 
-val keepAdbInKiosk = providers.gradleProperty("keepAdbInKiosk").map(String::toBooleanStrict).orElse(false)
 val quietTest = providers.gradleProperty("quietTest").map(String::toBooleanStrict).orElse(false)
 
 android {
@@ -22,7 +21,6 @@ android {
         targetSdk = 28
         versionCode = providers.gradleProperty("releaseVersionCode").map(String::toInt).orElse(1).get()
         versionName = providers.gradleProperty("releaseVersionName").orElse("0.1.0").get()
-        buildConfigField("boolean", "KEEP_ADB_IN_KIOSK", keepAdbInKiosk.get().toString())
         buildConfigField("boolean", "QUIET_TEST", "false")
     }
     flavorDimensions += "env"

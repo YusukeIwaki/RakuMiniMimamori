@@ -51,7 +51,7 @@ scripts/run-local.sh install   # 権限付与と両アプリ起動まで行い�
 | 親ログイン | 名前だけの開発ログイン `POST /auth/dev`（`DEV_AUTH=1` のときだけ有効） | Credential Manager で Google ログインし、サーバーが `POST /auth/google` で ID トークンを検証 |
 | TURN | ホスト上の coturn（`LOCAL_TURN_URLS`）。エミュレータ同士は `10.0.2.15` 同士で直接届かないため必須 | Cloudflare Realtime TURN の短期資格情報 |
 | 生存報告の間隔 | 1分（対向確認を速めるため） | 15分 |
-| キオスク制限 | adb 停止・インストール禁止系は付けない（`PolicyManager.LOCAL_SKIPPED`） | 設計書5章の全制限＋ `ADB_ENABLED=0` |
+| キオスク制限 | USB デバッグの設定を維持。インストール禁止系は付けない（`PolicyManager.LOCAL_SKIPPED`） | USB デバッグの設定を維持。その他のキオスク制限は `PolicyManager.KIOSK_RESTRICTIONS` を適用 |
 | 通信 | `http://10.0.2.2:8787` 明文許可はこのドメインだけ | `https://` / `wss://` のみ |
 
 暗号（HPKE/ECDSA、ペアリングの指紋・MAC、鍵リスト、再送チェック）、通話の流れ、
@@ -111,9 +111,8 @@ npx wrangler deploy
   Firebase プロジェクトの `google-services.json` を `android/child/` と `android/parent/` に置いてビルドします。
 - 子ども端末の初期セットアップ（Device Owner 化、`WRITE_SECURE_SETTINGS` 付与、
   バッテリーセーバー無効化、deviceidle 白名单、位置情報 ON）は設計書10章の adb 手順どおりです。
-- 実機検証でキオスク中も USB デバッグを維持する場合は、すでに USB デバッグを有効にした端末に
-  `cd android && ./gradlew :child:assembleProdDebug -PkeepAdbInKiosk=true` で作った APK を入れます。
-  この指定でも Device Owner が許可したロックタスク (`LOCKED`) でホーム・履歴キーは無効になります。
+- USB デバッグを有効にしておくと、キオスク中も adb でログを取得できます。
+  Device Owner が許可したロックタスク (`LOCKED`) ではホーム・履歴キーが無効になります。
 - 無音で着信動作を試す場合は、子ども用 APK のビルドに `-PquietTest=true` を追加します。
 
 ## 未実施・実機で要確認（設計書11章の PoC 項目）

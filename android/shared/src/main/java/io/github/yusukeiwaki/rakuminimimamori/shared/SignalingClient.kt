@@ -63,6 +63,13 @@ class SignalingClient(private val api: ApiClient) {
         socket?.send(JSONObject().put("type", "ping").toString())
     }
 
+    @Synchronized fun reconnect() {
+        val previous = socket
+        socket = null
+        previous?.cancel()
+        connect()
+    }
+
     @Synchronized private fun current(candidate: WebSocket): Boolean = socket === candidate
 
     @Synchronized private fun clear(candidate: WebSocket): Boolean {

@@ -98,8 +98,8 @@ scripts/run-local.sh install
 | [docs/](docs/) | ローカル開発（[LOCAL_DEV.md](docs/LOCAL_DEV.md)）、[Android OTA 配布](docs/OTA.md)、暗号プロトコル（[PROTOCOL.md](docs/PROTOCOL.md)） |
 
 flavor は `local`（開発: `http://10.0.2.2:8787`、FCM の代わりに WebSocket 常時接続、
-開発用ログイン、adb を止めないキオスク制限）と `prod`（本番: FCM 起床、平常時は無接続、
-全制限）の2つです。暗号・通話・ポリシーの核は共通です。
+開発用ログイン）と `prod`（本番: FCM 起床、平常時は無接続）の2つです。どちらも
+キオスク中は USB デバッグの設定を維持します。暗号・通話・ポリシーの核は共通です。
 
 ## 本番に出すとき
 

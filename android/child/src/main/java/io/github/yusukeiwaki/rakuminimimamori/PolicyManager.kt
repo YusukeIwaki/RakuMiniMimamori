@@ -15,7 +15,7 @@ enum class Mode { NONE, KIOSK, MAINTENANCE }
 
 /**
  * 端末の状態を変えるのはこの2関数だけにする (設計書 9章)。
- * local flavor では、エミュレータでの開発を止めないため adb とインストール系の制限を外す。
+ * local flavor では、エミュレータでの開発を止めないためインストール系の制限を外す。
  * 本番との差分は LOCAL_SKIPPED に集約してある。
  */
 object PolicyManager {
@@ -31,7 +31,6 @@ object PolicyManager {
         UserManager.DISALLOW_UNINSTALL_APPS,
         UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
         UserManager.DISALLOW_USB_FILE_TRANSFER,
-        UserManager.DISALLOW_DEBUGGING_FEATURES,
         UserManager.DISALLOW_AIRPLANE_MODE,
         UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
         UserManager.DISALLOW_CONFIG_DATE_TIME,
@@ -108,13 +107,10 @@ object PolicyManager {
         val dpm = ctx.getSystemService(DevicePolicyManager::class.java)
         val admin = adminComponent(ctx)
         val pkg = ctx.packageName
-        val keepAdb = BuildConfig.LOCAL_DEV || BuildConfig.KEEP_ADB_IN_KIOSK
-        if (keepAdb) {
-            runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES) }
-        }
+        // 旧版で設定した制限を更新時にも解除し、USB デバッグの設定を維持する。
+        runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES) }
         KIOSK_RESTRICTIONS
-            .filterNot { (BuildConfig.LOCAL_DEV && it in LOCAL_SKIPPED) ||
-                (keepAdb && it == UserManager.DISALLOW_DEBUGGING_FEATURES) }
+            .filterNot { BuildConfig.LOCAL_DEV && it in LOCAL_SKIPPED }
             .forEach { runCatching { dpm.addUserRestriction(admin, it) } }
         runCatching {
             dpm.setLockTaskPackages(admin, arrayOf(pkg))
@@ -122,7 +118,6 @@ object PolicyManager {
             dpm.setLockTaskFeatures(admin, DevicePolicyManager.LOCK_TASK_FEATURE_NONE)
             dpm.setStatusBarDisabled(admin, true)
             dpm.setKeyguardDisabled(admin, true)
-            if (!keepAdb) dpm.setGlobalSetting(admin, Settings.Global.ADB_ENABLED, "0")
             dpm.setUninstallBlocked(admin, pkg, true)
             dpm.setPermittedAccessibilityServices(admin, emptyList())
         }

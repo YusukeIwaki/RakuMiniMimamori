@@ -681,8 +681,14 @@ class ChildSession(private val context: Context) : SignalingClient.Listener {
         scope.launch {
             when (kind) {
                 "incoming_call" -> {
-                    runCatching { fetchKeyList() }
-                    signaling.connect()
+                    try {
+                        fetchKeyList()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.w(TAG, "incoming call key refresh failed: ${error.javaClass.simpleName}")
+                    }
+                    if (isPaired) engine.reconnectForIncomingCall()
                 }
                 "guardian_invite" -> runCatching { refreshGuardianInvite() }
                 "guardian_message" -> runCatching { guardianInbox.refresh() }

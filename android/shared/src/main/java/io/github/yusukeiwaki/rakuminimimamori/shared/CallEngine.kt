@@ -227,6 +227,16 @@ class CallEngine(
     suspend fun commitUpdateWhenIdle(sessionId: Int, commit: () -> Unit): Boolean =
         checkNotNull(installGate).commitWhenIdle(sessionId, { currentCallId != null }, commit)
 
+    suspend fun reconnectForIncomingCall() = callMutex.withLock {
+        if (currentCallId == null) {
+            // A socket left over from before device sleep may still appear connected.
+            Log.i(TAG, "opening a fresh signaling connection for incoming call")
+            signaling.reconnect()
+        } else {
+            signaling.connect()
+        }
+    }
+
     /** 発信。offer を封緘して POST /calls、応答は WebSocket で待つ。 */
     suspend fun startCall(to: MemberKeys) = callMutex.withLock {
         if (currentCallId != null || installGate?.isInstalling == true) return@withLock
