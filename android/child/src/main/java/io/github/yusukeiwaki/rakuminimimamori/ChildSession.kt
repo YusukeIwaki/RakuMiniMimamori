@@ -167,14 +167,15 @@ class ChildSession(private val context: Context) : SignalingClient.Listener {
         }
     }
 
+    fun maintenanceEndsAt(): Long = store.getLong("maintenance_until", 0)
+
     fun maintenanceExpired(): Boolean {
-        val until = store.getLong("maintenance_until", 0)
+        val until = maintenanceEndsAt()
         return until > 0 && System.currentTimeMillis() >= until
     }
 
     fun maintenanceRemainingMinutes(): Long {
-        val until = store.getLong("maintenance_until", 0)
-        val remainingMs = until - System.currentTimeMillis()
+        val remainingMs = maintenanceEndsAt() - System.currentTimeMillis()
         return if (remainingMs <= 0) 0 else (remainingMs + 59_999) / 60_000
     }
 

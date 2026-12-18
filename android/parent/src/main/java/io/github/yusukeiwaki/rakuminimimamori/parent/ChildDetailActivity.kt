@@ -73,8 +73,8 @@ class ChildDetailActivity : AppCompatActivity() {
             }
             card("音量設定") {
                 val response = status()
-                button("マナーモードを解除", R.style.ParentTonalButton) { setRingerMode(response, RingerMode.NORMAL) }
                 button("マナーモードにする", R.style.ParentTonalButton) { setRingerMode(response, RingerMode.VIBRATE) }
+                button("マナーモードを解除", R.style.ParentTonalButton) { setRingerMode(response, RingerMode.NORMAL) }
             }
             card("遠隔操作") {
                 val response = status().also { maintenanceStatus = it }

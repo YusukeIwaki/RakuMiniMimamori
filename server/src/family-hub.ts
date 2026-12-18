@@ -63,7 +63,6 @@ const PREVIEW_FRAME_MAX_LENGTH = 96_000;
 const PREVIEW_FRAME_MIN_INTERVAL_MS = 750;
 const LEASE_MS = 45_000;
 const LOCATE_HARD_MS = 10 * 60_000;
-const SILENT_MS = 60 * 60_000;
 
 /**
  * family ごとに1つの Durable Object。family 内データは付属 SQLite に持つ。
@@ -89,7 +88,7 @@ export class FamilyHub extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS guardian_push_tokens (
         installation_id TEXT PRIMARY KEY, member_id TEXT NOT NULL, platform TEXT NOT NULL, token TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS device_state (device_id TEXT PRIMARY KEY, battery INTEGER, power_save INTEGER,
-        mode TEXT, last_seen INTEGER, silent_notified_at INTEGER);
+        mode TEXT, last_seen INTEGER);
       CREATE TABLE IF NOT EXISTS device_ringer_state (device_id TEXT PRIMARY KEY, ringer_mode TEXT NOT NULL,
         applied_config_version INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS device_school_lock_state (device_id TEXT PRIMARY KEY, school_locked INTEGER NOT NULL,
@@ -917,8 +916,8 @@ export class FamilyHub extends DurableObject<Env> {
     if (!this.isMember(deviceId)) return { ok: false };
     const now = Date.now();
     this.sql.exec(
-      "INSERT INTO device_state (device_id, battery, power_save, mode, last_seen, silent_notified_at) VALUES (?, ?, ?, ?, ?, NULL) " +
-        "ON CONFLICT(device_id) DO UPDATE SET battery=excluded.battery, power_save=excluded.power_save, mode=excluded.mode, last_seen=excluded.last_seen, silent_notified_at=NULL",
+      "INSERT INTO device_state (device_id, battery, power_save, mode, last_seen) VALUES (?, ?, ?, ?, ?) " +
+        "ON CONFLICT(device_id) DO UPDATE SET battery=excluded.battery, power_save=excluded.power_save, mode=excluded.mode, last_seen=excluded.last_seen",
       deviceId, body.battery ?? null, body.powerSave ? 1 : 0, body.mode ?? null, now,
     );
     if (body.lastFixMeasuredAt !== undefined && body.lastFixSealedByParent && Object.keys(body.lastFixSealedByParent).length > 0) {
@@ -1262,10 +1261,6 @@ export class FamilyHub extends DurableObject<Env> {
     const candidates: number[] = [];
     const ringing = [...this.sql.exec<{ t: number }>("SELECT MIN(created_at) AS t FROM calls WHERE state = 'ringing'")][0]?.t;
     if (ringing) candidates.push(ringing + RING_TIMEOUT_MS);
-    const seen = [...this.sql.exec<{ t: number }>(
-      "SELECT MIN(MAX(last_seen, COALESCE(silent_notified_at, last_seen))) AS t FROM device_state WHERE last_seen IS NOT NULL",
-    )][0]?.t;
-    if (seen) candidates.push(seen + SILENT_MS);
     const lease = [...this.sql.exec<{ t: number }>("SELECT MIN(lease_until) AS t FROM locate_sessions WHERE state = 'active'")][0]?.t;
     if (lease) candidates.push(lease);
     const oldestLocation = [...this.sql.exec<{ t: number | null }>("SELECT MIN(measured_at) AS t FROM locations")][0]?.t;
@@ -1283,18 +1278,6 @@ export class FamilyHub extends DurableObject<Env> {
       this.sql.exec("UPDATE calls SET state = 'ended', ended_at = ?, sealed_offer = NULL WHERE id = ?", now, c.id);
       this.sendToMember(c.caller, { type: "call.missed", callId: c.id, to: c.callee });
       this.sendToMember(c.callee, { type: "call.missed", callId: c.id, from: c.caller });
-    }
-    // 生存報告が1時間途絶えたら保護者へ通知 (重複通知は1時間に1回まで)
-    const silent = [...this.sql.exec<{ device_id: string; last_seen: number }>(
-      "SELECT device_id, last_seen FROM device_state WHERE last_seen IS NOT NULL AND last_seen < ? AND (silent_notified_at IS NULL OR silent_notified_at < ?)",
-      now - SILENT_MS, now - SILENT_MS,
-    )];
-    for (const d of silent) {
-      this.sql.exec("UPDATE device_state SET silent_notified_at = ? WHERE device_id = ?", now, d.device_id);
-      for (const pid of this.parentIds()) {
-        this.sendToMember(pid, { type: "device.silent", deviceId: d.device_id, lastSeen: d.last_seen });
-        await sendPush(this.env, this.pushTokensOf(pid), { type: "device_silent", deviceId: d.device_id });
-      }
     }
     this.sql.exec("UPDATE locate_sessions SET state = 'ended' WHERE state = 'active' AND MIN(lease_until, hard_until) <= ?", now);
     await this.scheduleNextAlarm();

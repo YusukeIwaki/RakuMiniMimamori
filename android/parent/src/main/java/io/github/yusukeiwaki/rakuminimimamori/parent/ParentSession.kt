@@ -842,7 +842,6 @@ class ParentSession(context: Context) : SignalingClient.Listener {
             "members_updated" -> scope.launch { runCatching { syncFamily() } }
             "guardian_device_unlinked" -> scope.launch { runCatching { refreshDeviceSession() } }
             "call_state_changed" -> scope.launch { engine.reconcileCall() }
-            "device_silent" -> showNotice("端末から応答がありません", "生存報告が1時間以上途絶えています")
         }
     }
 
@@ -873,7 +872,6 @@ class ParentSession(context: Context) : SignalingClient.Listener {
             "device.state" -> msg.optJSONObject("state")?.let { updateDeviceState(it.optString("deviceId"), it) }
             "members.updated" -> scope.launch { runCatching { syncFamily() } }
             "guardian.device_unlinked" -> scope.launch { runCatching { refreshDeviceSession() } }
-            "device.silent" -> showNotice("端末から応答がありません", "生存報告が1時間以上途絶えています")
             "maintenance.result" -> notifyUi("maintenance-result:${msg.optString("deviceId")}:${msg.optBoolean("accepted")}:${msg.optString("mode")}")
             else -> Log.d(TAG, "ws message: ${msg.optString("type")}")
         }

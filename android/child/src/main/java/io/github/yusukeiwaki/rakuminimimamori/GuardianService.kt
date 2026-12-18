@@ -27,6 +27,9 @@ class GuardianService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var session: ChildSession
+    private val modeListener: (String) -> Unit = { event ->
+        if (event.startsWith("mode:")) refreshNotification()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,6 +37,7 @@ class GuardianService : Service() {
         super.onCreate()
         session = MimamoriApp.sessionOf(this)
         startForeground(NOTIFICATION_ID, notificationText())
+        session.addUiListener(modeListener)
         registerReceiver(powerSaveReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
         // SCREEN_ON は Manifest では受けられないので動的に登録する
         registerReceiver(screenOnReceiver, IntentFilter(Intent.ACTION_SCREEN_ON))
@@ -65,9 +69,11 @@ class GuardianService : Service() {
     }
 
     private fun notificationText(): android.app.Notification {
+        val paired = session.isPaired
+        val maintenance = paired && session.mode() == Mode.MAINTENANCE
         val text = when {
-            !session.isPaired -> "ペアリングを待っています"
-            session.mode() == Mode.MAINTENANCE -> "メンテナンス中・残り約${session.maintenanceRemainingMinutes()}分"
+            !paired -> "ペアリングを待っています"
+            maintenance -> "メンテナンス中"
             session.liveLocating -> "位置を家族に共有中"
             else -> "見守り中"
         }
@@ -76,6 +82,15 @@ class GuardianService : Service() {
             .setContentTitle("みまもり")
             .setContentText(text)
             .setOngoing(true)
+            .apply {
+                val until = if (maintenance) session.maintenanceEndsAt() else 0
+                if (until > System.currentTimeMillis()) {
+                    setWhen(until)
+                    setShowWhen(true)
+                    setUsesChronometer(true)
+                    setChronometerCountDown(true)
+                }
+            }
             .build()
     }
 
@@ -122,6 +137,7 @@ class GuardianService : Service() {
     }
 
     override fun onDestroy() {
+        session.removeUiListener(modeListener)
         runCatching { unregisterReceiver(powerSaveReceiver) }
         runCatching { unregisterReceiver(screenOnReceiver) }
         handler.removeCallbacks(heartbeatLoop)
